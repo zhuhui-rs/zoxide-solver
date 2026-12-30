@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pde-model",
+    "crates/pde-macro",
+    "crates/pde-front",
+    "crates/pde-dsl",
+    "crates/kernel-macros",
+    "crates/kernel-front",
+    "crates/backend",
+    "crates/walking-skeleton",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+syn = "3"
+quote = "1"
+proc-macro2 = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
