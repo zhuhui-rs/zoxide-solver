@@ -9,10 +9,18 @@ version = "0.1.0"
 [[package]]
 name = "kernel-front"
 version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+]
 
 [[package]]
 name = "kernel-macros"
 version = "0.1.0"
+dependencies = [
+ "kernel-front",
+]
 
 [[package]]
 name = "pde-dsl"

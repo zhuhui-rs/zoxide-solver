@@ -9,3 +9,6 @@ workspace = true
 
 [lib]
 proc-macro = true
+
+[dependencies]
+kernel-front = { path = "../kernel-front" }
