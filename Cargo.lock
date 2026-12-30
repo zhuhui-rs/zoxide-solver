@@ -17,6 +17,10 @@ version = "0.1.0"
 [[package]]
 name = "pde-dsl"
 version = "0.1.0"
+dependencies = [
+ "pde-macro",
+ "pde-model",
+]
 
 [[package]]
 name = "pde-front"
@@ -31,6 +35,9 @@ dependencies = [
 [[package]]
 name = "pde-macro"
 version = "0.1.0"
+dependencies = [
+ "pde-front",
+]
 
 [[package]]
 name = "pde-model"

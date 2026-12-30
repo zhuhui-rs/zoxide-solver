@@ -6,3 +6,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+pde-macro = { path = "../pde-macro" }
+pde-model = { path = "../pde-model" }
