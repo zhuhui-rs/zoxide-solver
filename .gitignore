@@ -1,0 +1,18 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+*.swp
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Planning and decision documents are kept outside this repository
+/plans/
+/decisions/
+/docs/plans/
+/docs/decisions/
+*-plan.md
+*-plan-*.md
+*decision*.md
