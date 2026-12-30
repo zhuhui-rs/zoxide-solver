@@ -22,6 +22,8 @@ quote = "1"
 proc-macro2 = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.1"
+mesh-core = { path = "../zoxide-mesh-generation/crates/mesh-core" }
+mesh-gen = { path = "../zoxide-mesh-generation/crates/mesh-gen" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
