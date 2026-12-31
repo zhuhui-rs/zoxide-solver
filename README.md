@@ -55,8 +55,8 @@ crates never depend on `mesh-gen`.
 - `crates/backend`: `Backend` trait, `CpuBackend`, `CommBackend`/`SerialComm`.
 - `crates/linalg`: Block-CSR (BS=1) storage, single-source LinAlg kernels, Jacobi-PCG.
 - `crates/fvm-kernels`: single-source FVM flux, boundary and matrix assembly kernels.
-- `crates/solver`: CaseConfig parser, mesh topology/geometry validators, region
-  binding, `SolverContext`, `SteadyLinearSolve`.
+- `crates/solver`: CaseConfig parser and config dump, mesh topology/geometry
+  validators, region binding, `SolverContext`, `SteadyLinearSolve`.
 - `crates/discretization-fvm`: `Discretization` interface, capabilities, `PdeModel`
   lowering, `BoundaryGroup`/`ColoredBoundaryGroup`, `FvmDiscretization` -> `DiscreteProblem`.
 - `crates/walking-skeleton`: S0 kernel DSL + `CpuBackend` axpy integration test.

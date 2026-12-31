@@ -1,9 +1,9 @@
 # zoxide-solver Roadmap
 
-- Status: draft (pending review, not yet committed)
+- Status: committed roadmap (this file is tracked in git; Step 1 detailed plan S6–S13 is in the external `../markdown/plans/solver-step1-ns-plan.md`)
 - Date: 2026-12-31
 - Positioning: multiphysics simulation platform (confirmed 2026-12-31)
-- Current baseline: S0–S5 complete, Solver MVP frozen (steady 3D Laplacian vertical slice; layered architecture feasibility proven)
+- Current baseline: S0–S5 complete, Solver MVP frozen (steady 3D Laplacian vertical slice; layered architecture feasibility proven); post-freeze review fixes committed in `2ea80c3` (161 tests, 99.71% line coverage)
 - Architecture and direction documents (outside this repository): `../markdown/architecture/architecture.md`, `../markdown/architecture/platform-directions.md`, `../markdown/design/` (kernel-dsl-syntax / backend-gpu-ecosystem / fenics-reference / dealii-reference / kokkos-reference)
 
 This roadmap records two sequential steps: **first, extend FVM to pressure-based CFD; second, build conjugate heat transfer (CHT) on top of it.**
