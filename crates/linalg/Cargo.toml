@@ -1,0 +1,11 @@
+[package]
+name = "linalg"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+kernel-macros = { path = "../kernel-macros" }

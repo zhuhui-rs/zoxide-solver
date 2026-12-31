@@ -10,6 +10,7 @@ members = [
     "crates/backend",
     "crates/walking-skeleton",
     "crates/solver",
+    "crates/linalg",
 ]
 
 [workspace.package]
