@@ -976,6 +976,7 @@ fn generate_cpu_function(
     });
     let domain_ident = Ident::new(domain.param_name(), Span::call_site());
     quote! {
+        #[allow(clippy::too_many_arguments)]
         pub fn #name(
             #domain_ident: std::ops::Range<usize>,
             #(#parameter_list),*

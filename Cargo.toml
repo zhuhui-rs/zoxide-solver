@@ -11,6 +11,7 @@ members = [
     "crates/walking-skeleton",
     "crates/solver",
     "crates/linalg",
+    "crates/fvm-kernels",
 ]
 
 [workspace.package]
