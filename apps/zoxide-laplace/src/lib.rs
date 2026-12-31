@@ -96,12 +96,16 @@ pub fn run_case(
         .set_linear_system(problem.matrix, problem.rhs, problem.solver)
         .expect("discretized linear system matches context cell count");
 
+    let method_name = match resolved.config.solver.method {
+        solver::case_config::SolverMethod::Pcg => "pcg",
+        solver::case_config::SolverMethod::Bicgstab => "bicgstab",
+    };
     let solution = context
         .solve_steady()
         .map_err(|err| LaplacianRunError::new(format!("solve: {}", err.message())))?;
     if !solution.converged {
         return Err(LaplacianRunError::new(format!(
-            "PCG did not converge after {} iterations (residual {:.3e})",
+            "linear solver {method_name} did not converge after {} iterations (residual {:.3e})",
             solution.iterations, solution.residual_norm
         )));
     }

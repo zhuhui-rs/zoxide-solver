@@ -142,3 +142,28 @@ fn cli_binary_reports_missing_flow_as_structured_error() {
     assert!(!stderr.contains("panicked"), "must not panic: {stderr}");
     fs::remove_dir_all(&dir).expect("cleanup");
 }
+
+#[test]
+fn runner_non_convergence_message_names_bicgstab() {
+    let dir = unique_temp_dir("noconv");
+    let mesh = generate_hex_box(&HexParams {
+        origin: [0.0; 3],
+        lengths: [1.0; 3],
+        cells: [4, 2, 2],
+    })
+    .expect("mesh generation");
+    write_mesh_toml_file(dir.join("cube.toml"), &mesh).expect("write mesh");
+    let case_text = advection_case_text()
+        .replace("tolerance = 1e-12", "tolerance = 1e-30")
+        .replace("max_iterations = 1000", "max_iterations = 1");
+    let case_path = dir.join("case.toml");
+    fs::write(&case_path, case_text).expect("write case");
+    let err = zoxide_laplace::run_case(&case_path, pde_dsl::advection_diffusion())
+        .expect_err("under-iterated case must fail");
+    assert!(
+        err.message().contains("bicgstab"),
+        "message: {}",
+        err.message()
+    );
+    fs::remove_dir_all(&dir).expect("cleanup");
+}
