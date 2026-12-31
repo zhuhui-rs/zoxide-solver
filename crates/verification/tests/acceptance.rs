@@ -255,6 +255,7 @@ impl Discretization for IdentityDiscretization {
         DiscretizationCapabilities {
             scalar: true,
             laplacian: false,
+            convection: false,
             dirichlet: false,
             neumann: false,
             steady: true,

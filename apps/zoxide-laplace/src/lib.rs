@@ -53,6 +53,15 @@ impl std::error::Error for LaplacianRunError {}
 
 /// Run the full laplace3d pipeline: case config -> mesh -> validation -> binding -> FVM -> PCG -> VTK.
 pub fn run_laplace_case(case_path: impl AsRef<Path>) -> Result<RunReport, LaplacianRunError> {
+    run_case(case_path, pde_dsl::laplace3d())
+}
+
+/// Run the full pipeline for a given physics package model:
+/// case config -> mesh -> validation -> binding -> FVM -> linear solve -> VTK.
+pub fn run_case(
+    case_path: impl AsRef<Path>,
+    model: pde_model::PdeModel,
+) -> Result<RunReport, LaplacianRunError> {
     let config = parse_case_config_file(&case_path)
         .map_err(|err| LaplacianRunError::new(format!("case config: {}", err.message())))?;
     let mesh = mesh_toml::read_mesh_toml_file(&config.mesh.path).map_err(|err| {
@@ -63,7 +72,6 @@ pub fn run_laplace_case(case_path: impl AsRef<Path>) -> Result<RunReport, Laplac
     let geometry = MeshGeometryBuilder::build(topology)
         .map_err(|err| LaplacianRunError::new(format!("mesh geometry: {}", err.message())))?;
 
-    let model = pde_dsl::laplace3d();
     let resolved = resolve_problem(model, config, geometry)
         .map_err(|err| LaplacianRunError::new(format!("binding: {}", err.message())))?;
     let vtk_path = resolved.config.output.vtk.clone();

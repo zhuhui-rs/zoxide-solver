@@ -1,0 +1,16 @@
+[package]
+name = "zoxide-advection"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "zoxide-advection"
+path = "src/main.rs"
+
+[dependencies]
+pde-dsl = { path = "../../crates/pde-dsl" }
+zoxide-laplace = { path = "../zoxide-laplace" }

@@ -101,6 +101,7 @@ fn capabilities_and_single_cell_laplacian_system_match_analytic_values() {
         DiscretizationCapabilities {
             scalar: true,
             laplacian: true,
+            convection: true,
             dirichlet: true,
             neumann: true,
             steady: true,

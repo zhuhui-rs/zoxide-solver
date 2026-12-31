@@ -2,8 +2,8 @@ use fvm_kernels::{
     assemble_convection_boundary_faces__central,
     assemble_convection_boundary_faces__first_order_upwind,
     assemble_convection_internal_faces__central,
-    assemble_convection_internal_faces__first_order_upwind,
-    mass_flux_boundary_faces, mass_flux_internal_faces,
+    assemble_convection_internal_faces__first_order_upwind, mass_flux_boundary_faces,
+    mass_flux_internal_faces,
 };
 
 #[test]

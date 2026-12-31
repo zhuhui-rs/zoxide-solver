@@ -286,10 +286,7 @@ fn error_exposes_message_display_and_std_error() {
 
 #[test]
 fn parses_optional_flow_velocity_section() {
-    let with_flow = VALID.replace(
-        "[solver]",
-        "[flow]\nvelocity = [1.0, 0.5, 0.0]\n\n[solver]",
-    );
+    let with_flow = VALID.replace("[solver]", "[flow]\nvelocity = [1.0, 0.5, 0.0]\n\n[solver]");
     let config = parse_case_config_str(&with_flow, Path::new("case")).expect("flow must parse");
     assert_eq!(
         config.flow,
@@ -304,10 +301,7 @@ fn parses_optional_flow_velocity_section() {
 
 #[test]
 fn rejects_non_finite_flow_velocity() {
-    let input = VALID.replace(
-        "[solver]",
-        "[flow]\nvelocity = [1.0, 0.0, nan]\n\n[solver]",
-    );
+    let input = VALID.replace("[solver]", "[flow]\nvelocity = [1.0, 0.0, nan]\n\n[solver]");
     expect_rejected(&input, "velocity");
 }
 
