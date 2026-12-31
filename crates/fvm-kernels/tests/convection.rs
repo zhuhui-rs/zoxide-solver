@@ -113,3 +113,34 @@ fn central_boundary_convention_uses_half_flux_both_sides() {
     assert_eq!(values, [1.0, 0.0, 0.0, -1.5]);
     assert_eq!(rhs, [-5.0, 10.5]);
 }
+
+#[test]
+fn neumann_boundary_convection_adds_full_flux_to_diagonal() {
+    use fvm_kernels::{
+        assemble_convection_neumann_boundary_faces__central,
+        assemble_convection_neumann_boundary_faces__first_order_upwind,
+    };
+    let owner = [0usize, 1, 0];
+    let phi = [2.0, -3.0, 0.5];
+    let diag_slot = [0usize, 3];
+    let mut values = [0.0; 4];
+    assemble_convection_neumann_boundary_faces__first_order_upwind(
+        0..3,
+        &owner,
+        &phi,
+        &diag_slot,
+        &mut values,
+    );
+    // Zero-gradient face value: coefficient equals phi for either sign.
+    assert_eq!(values, [2.5, 0.0, 0.0, -3.0]);
+
+    let mut central = [0.0; 4];
+    assemble_convection_neumann_boundary_faces__central(
+        0..3,
+        &owner,
+        &phi,
+        &diag_slot,
+        &mut central,
+    );
+    assert_eq!(central, [2.5, 0.0, 0.0, -3.0]);
+}

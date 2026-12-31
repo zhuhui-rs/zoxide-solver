@@ -273,3 +273,55 @@ fn nested_constant_multiplication_scales_diffusion() {
         problem.matrix.values()[slot]
     );
 }
+
+#[test]
+fn normal_flow_through_neumann_boundary_preserves_uniform_solution() {
+    use linalg::{solve_bicgstab, BicgstabOptions};
+    let text = r#"
+schema_version = 1
+
+[mesh]
+path = "cube.toml"
+
+[flow]
+velocity = [1.0, 0.0, 0.0]
+
+[boundaries.left]
+field = "T"
+kind = "dirichlet"
+value = 1.0
+
+[boundaries.right]
+field = "T"
+kind = "neumann"
+value = 0.0
+
+[boundaries.other]
+field = "T"
+kind = "neumann"
+value = 0.0
+
+[solver]
+method = "bicgstab"
+tolerance = 1e-12
+max_iterations = 1000
+
+[output]
+vtk = "out.vtk"
+"#;
+    let case = parse_case_config_str(text, Path::new("case")).expect("valid case config");
+    let resolved = resolve_problem(advection_model(), case, box_geometry([2, 1, 1]))
+        .expect("binding must succeed");
+    let problem = FvmDiscretization.discretize(&resolved).expect("discretize");
+    let solution = solve_bicgstab(
+        &problem.matrix,
+        &problem.rhs,
+        None,
+        BicgstabOptions::new(1e-12, 100),
+    )
+    .expect("solve");
+    assert!(solution.converged);
+    for value in &solution.solution {
+        assert!((value - 1.0).abs() < 1e-12, "value = {value}");
+    }
+}

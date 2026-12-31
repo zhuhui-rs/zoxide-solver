@@ -160,3 +160,20 @@ fn assemble_convection_boundary_faces<S: Interp>(
         rhs[o] -= fn_ * boundary_value[f];
     }
 }
+
+#[kernel]
+fn assemble_convection_neumann_boundary_faces<S: Interp>(
+    owner: &FaceField<usize>,
+    phi: &FaceField<f64>,
+    diag_slot: &CellField<usize>,
+    values: &mut Matrix<f64>,
+) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        let p: f64 = phi[f];
+        let fp: f64 = S::face_value(p, p, 0.0);
+        let fn_: f64 = S::face_value(p, 0.0, p);
+        let total: f64 = fp + fn_;
+        values[diag_slot[o]] += total;
+    }
+}

@@ -133,10 +133,10 @@ fn advection_acceptance_l2_order_conservation_determinism() {
     let mesh = &geometry.topology.mesh;
     let mut net_flux = 0.0;
     for patch in &mesh.boundaries {
-        let boundary_value = match patch.name.as_str() {
-            "left" => 0.0,
-            "right" => 1.0,
-            _ => continue, // zero-flux Neumann patches
+        let dirichlet_value = match patch.name.as_str() {
+            "left" => Some(0.0),
+            "right" => Some(1.0),
+            _ => None,
         };
         let start = patch.start_face as usize;
         let end = start + patch.n_faces as usize;
@@ -145,15 +145,24 @@ fn advection_acceptance_l2_order_conservation_determinism() {
             let area_vector = geometry.face_area_vectors[face];
             let phi = area_vector[0];
             let t_cell = solution.values[owner];
-            let t_face = if phi > 0.0 { t_cell } else { boundary_value };
-            let convective = phi * t_face;
-            let area = norm3(area_vector);
-            let distance = norm3(sub3(
-                geometry.face_centers[face],
-                geometry.cell_centers[owner],
-            ));
-            let diffusive = 0.1 * area / distance * (t_cell - boundary_value);
-            net_flux += convective + diffusive;
+            match dirichlet_value {
+                Some(boundary_value) => {
+                    let t_face = if phi > 0.0 { t_cell } else { boundary_value };
+                    let convective = phi * t_face;
+                    let area = norm3(area_vector);
+                    let distance = norm3(sub3(
+                        geometry.face_centers[face],
+                        geometry.cell_centers[owner],
+                    ));
+                    let diffusive = 0.1 * area / distance * (t_cell - boundary_value);
+                    net_flux += convective + diffusive;
+                }
+                None => {
+                    // Zero-gradient Neumann patch: face value extrapolates the
+                    // cell value; the diffusive flux is the prescribed gradient (0).
+                    net_flux += phi * t_cell;
+                }
+            }
         }
     }
     assert!(
@@ -169,4 +178,68 @@ fn advection_acceptance_l2_order_conservation_determinism() {
         "solution must be bitwise deterministic"
     );
     assert_eq!(first.residual_history, second.residual_history);
+}
+
+fn solve_with_velocity(velocity: [f64; 3]) -> (SteadySolution, ValidatedGeometry) {
+    let text = format!(
+        r#"
+schema_version = 1
+
+[mesh]
+path = "cube.toml"
+
+[flow]
+velocity = [{}, {}, {}]
+
+[boundaries.right]
+field = "T"
+kind = "dirichlet"
+value = 1.0
+
+[boundaries.left]
+field = "T"
+kind = "neumann"
+value = 0.0
+
+[boundaries.other]
+field = "T"
+kind = "neumann"
+value = 0.0
+
+[solver]
+method = "bicgstab"
+tolerance = 1e-12
+max_iterations = 1000
+
+[output]
+vtk = "out.vtk"
+"#,
+        velocity[0], velocity[1], velocity[2]
+    );
+    let case: CaseConfig = parse_case_config_str(&text, Path::new("case")).expect("case config");
+    let resolved = resolve_problem(
+        advection_diffusion() as PdeModel,
+        case,
+        box_geometry([4, 2, 2]),
+    )
+    .expect("binding must succeed");
+    let problem = FvmDiscretization
+        .discretize(&resolved)
+        .expect("advection must discretize");
+    let solution = SteadyLinearSolve
+        .solve(&problem)
+        .expect("advection must solve");
+    assert!(solution.converged);
+    (solution, resolved.geometry)
+}
+
+#[test]
+fn reversed_flow_through_neumann_outlet_preserves_uniform_field() {
+    // Reversed flow (negative velocity component): right Dirichlet is the
+    // inflow (T=1), left Neumann is the outflow with nonzero normal flux.
+    // The physical solution is T=1 everywhere.
+    let (solution, _) = solve_with_velocity([-1.0, 0.0, 0.0]);
+    for value in &solution.values {
+        assert!((value - 1.0).abs() < 1e-10, "value = {value}");
+    }
 }

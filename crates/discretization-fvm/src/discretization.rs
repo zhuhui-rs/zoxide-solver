@@ -5,7 +5,8 @@ use std::fmt;
 
 use fvm_kernels::{
     assemble_convection_boundary_faces__first_order_upwind,
-    assemble_convection_internal_faces__first_order_upwind, assemble_dirichlet_boundary,
+    assemble_convection_internal_faces__first_order_upwind,
+    assemble_convection_neumann_boundary_faces__first_order_upwind, assemble_dirichlet_boundary,
     assemble_internal_faces, assemble_neumann_boundary, mass_flux_boundary_faces,
     mass_flux_internal_faces,
 };
@@ -313,23 +314,33 @@ impl FvmDiscretization {
             );
             for colored in &boundary_groups {
                 let group = &colored.group;
-                if group.kind != BoundaryKind::Dirichlet {
-                    continue;
-                }
                 let phi_group: Vec<f64> = group
                     .face_ids
                     .iter()
                     .map(|face| phi_boundary[face - n_internal])
                     .collect();
-                assemble_convection_boundary_faces__first_order_upwind(
-                    0..group.face_ids.len(),
-                    &group.owner_cells,
-                    &phi_group,
-                    &group.values,
-                    &diag_slot,
-                    &mut values,
-                    &mut rhs,
-                );
+                match group.kind {
+                    BoundaryKind::Dirichlet => {
+                        assemble_convection_boundary_faces__first_order_upwind(
+                            0..group.face_ids.len(),
+                            &group.owner_cells,
+                            &phi_group,
+                            &group.values,
+                            &diag_slot,
+                            &mut values,
+                            &mut rhs,
+                        )
+                    }
+                    BoundaryKind::Neumann => {
+                        assemble_convection_neumann_boundary_faces__first_order_upwind(
+                            0..group.face_ids.len(),
+                            &group.owner_cells,
+                            &phi_group,
+                            &diag_slot,
+                            &mut values,
+                        )
+                    }
+                }
             }
         }
 

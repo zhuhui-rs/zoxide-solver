@@ -392,6 +392,7 @@ fn production_crates_never_depend_on_mesh_gen_in_normal_dependencies() {
         "crates/discretization-fvm",
         "crates/walking-skeleton",
         "apps/zoxide-laplace",
+        "apps/zoxide-advection",
     ];
     for crate_dir in production_crates {
         let manifest = read_workspace_file(&format!("{crate_dir}/Cargo.toml"));
