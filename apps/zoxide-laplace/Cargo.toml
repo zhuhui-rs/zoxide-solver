@@ -1,0 +1,22 @@
+[package]
+name = "zoxide-laplace"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "zoxide-laplace"
+path = "src/main.rs"
+
+[dependencies]
+pde-dsl = { path = "../../crates/pde-dsl" }
+solver = { path = "../../crates/solver" }
+discretization-fvm = { path = "../../crates/discretization-fvm" }
+mesh-toml.workspace = true
+
+[dev-dependencies]
+mesh-core.workspace = true
+mesh-gen.workspace = true
