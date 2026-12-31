@@ -226,3 +226,50 @@ fn convection_and_diffusion_must_share_field() {
         .expect("binding must succeed");
     expect_error(&resolved, "same field");
 }
+
+#[test]
+fn nested_constant_multiplication_scales_diffusion() {
+    let mut model = advection_model();
+    model.equations[0].residual = PdeExpr::Binary(
+        BinaryOp::Sub,
+        Box::new(PdeExpr::Binary(
+            BinaryOp::Sub,
+            Box::new(PdeExpr::Call(
+                OperatorId::Div,
+                vec![
+                    PdeExpr::FieldRef(FieldId::new(0)),
+                    PdeExpr::VectorRef(VectorId::new(0)),
+                ],
+            )),
+            Box::new(PdeExpr::Binary(
+                BinaryOp::Mul,
+                Box::new(PdeExpr::Const(2.0)),
+                Box::new(PdeExpr::Binary(
+                    BinaryOp::Mul,
+                    Box::new(PdeExpr::Const(3.0)),
+                    Box::new(PdeExpr::Call(
+                        OperatorId::Laplacian,
+                        vec![PdeExpr::FieldRef(FieldId::new(0))],
+                    )),
+                )),
+            )),
+        )),
+        Box::new(PdeExpr::Const(0.0)),
+    );
+    let resolved = resolve_problem(model, advection_case(true), box_geometry([2, 1, 1]))
+        .expect("binding must succeed");
+    let problem = FvmDiscretization
+        .discretize(&resolved)
+        .expect("nested multiplication must discretize");
+    let slot = problem
+        .matrix
+        .pattern()
+        .slot(0, 1)
+        .expect("offdiagonal slot");
+    // gamma_total = 2 * 3 = 6; offdiag = -gamma * area / distance = -6 * 2.
+    assert!(
+        (problem.matrix.values()[slot] + 12.0).abs() < 1e-15,
+        "A[0][1] = {}",
+        problem.matrix.values()[slot]
+    );
+}

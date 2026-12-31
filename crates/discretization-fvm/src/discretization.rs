@@ -480,8 +480,8 @@ fn diffusion_term(expr: &PdeExpr) -> Result<(FieldId, f64), DiscretizationError>
                     "unsupported PDE equation: diffusion coefficient must be finite",
                 ));
             }
-            let (field_id, _) = diffusion_term(call)?;
-            Ok((field_id, gamma))
+            let (field_id, inner) = diffusion_term(call)?;
+            Ok((field_id, gamma * inner))
         }
         _ => Err(unsupported_model("unsupported PDE equation")),
     }

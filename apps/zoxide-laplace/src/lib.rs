@@ -77,7 +77,7 @@ pub fn run_case(
     let vtk_path = resolved.config.output.vtk.clone();
     let problem = FvmDiscretization
         .discretize(&resolved)
-        .expect("discretization of laplace3d must succeed");
+        .map_err(|err| LaplacianRunError::new(format!("discretization: {}", err.message())))?;
 
     let field_id = problem.field_id;
     let field_name = problem.field_name.clone();

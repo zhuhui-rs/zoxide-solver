@@ -118,3 +118,27 @@ fn cli_binary_reports_error_for_missing_case_file() {
         .to_lowercase()
         .contains("error"));
 }
+
+#[test]
+fn cli_binary_reports_missing_flow_as_structured_error() {
+    let dir = unique_temp_dir("noflow");
+    let mesh = generate_hex_box(&HexParams {
+        origin: [0.0; 3],
+        lengths: [1.0; 3],
+        cells: [2, 2, 2],
+    })
+    .expect("mesh generation");
+    write_mesh_toml_file(dir.join("cube.toml"), &mesh).expect("write mesh");
+    let case_text = advection_case_text().replace("[flow]\nvelocity = [1.0, 0.0, 0.0]\n\n", "");
+    let case_path = dir.join("case.toml");
+    fs::write(&case_path, case_text).expect("write case");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_zoxide-advection"))
+        .arg(&case_path)
+        .output()
+        .expect("run binary");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert!(stderr.contains("flow"), "stderr: {stderr}");
+    assert!(!stderr.contains("panicked"), "must not panic: {stderr}");
+    fs::remove_dir_all(&dir).expect("cleanup");
+}
