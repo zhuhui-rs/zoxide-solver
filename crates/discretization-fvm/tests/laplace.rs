@@ -217,6 +217,43 @@ fn solves_linear_patch_laplacian_with_pcg_exact_on_orthogonal_hex() {
 }
 
 #[test]
+fn solves_patch_laplacian_through_steady_solve_and_solver_context() {
+    let resolved = resolved_laplace(2);
+    let expected: Vec<f64> = resolved
+        .geometry
+        .cell_centers
+        .iter()
+        .map(|center| 1.0 - center[0])
+        .collect();
+    let problem = FvmDiscretization
+        .discretize(&resolved)
+        .expect("discretization must succeed");
+    let steady = solver::steady::SteadyLinearSolve
+        .solve(&problem)
+        .expect("steady linear solve must succeed");
+    assert!(steady.converged);
+
+    let geometry = resolved.geometry;
+    let mut context = solver::context::SolverContext::new(geometry);
+    context
+        .set_field(solver::context::Field {
+            id: FieldId::new(0),
+            name: "U".to_owned(),
+            values: vec![0.0; context.n_cells()],
+        })
+        .expect("field shape must be valid");
+    context
+        .set_linear_system(problem.matrix, problem.rhs, problem.solver)
+        .expect("linear system shape must be valid");
+    let via_context = context.solve_steady().expect("context solve must succeed");
+    assert!(via_context.converged);
+    assert_eq!(via_context.values.len(), expected.len());
+    for (actual, expected_value) in via_context.values.iter().zip(expected.iter()) {
+        assert!((actual - expected_value).abs() <= 1e-10);
+    }
+}
+
+#[test]
 fn rejects_unsupported_model_equations() {
     let unsupported = PdeModel::new(
         "bad",

@@ -94,7 +94,8 @@ pub fn solve_pcg(
     scale(0..n, &ap, -1.0, &mut tmp);
     axpy(0..n, rhs, &tmp, &mut r, 1.0);
     let mut residual_norm = norm(&r);
-    let mut residual_history = vec![residual_norm];
+    let mut residual_history = Vec::with_capacity(options.max_iterations + 1);
+    residual_history.push(residual_norm);
     let mut converged = residual_norm <= threshold;
     if converged {
         return Ok(PcgSolution {

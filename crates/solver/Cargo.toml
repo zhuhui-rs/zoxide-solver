@@ -12,6 +12,7 @@ serde.workspace = true
 toml.workspace = true
 pde-model.workspace = true
 mesh-core.workspace = true
+linalg = { path = "../linalg" }
 
 [dev-dependencies]
 mesh-gen.workspace = true

@@ -228,6 +228,20 @@ impl FvmDiscretization {
     }
 }
 
+impl solver::steady::SteadyLinearProblem for DiscreteProblem {
+    fn matrix(&self) -> &BlockCsrMatrix {
+        &self.matrix
+    }
+
+    fn rhs(&self) -> &[f64] {
+        &self.rhs
+    }
+
+    fn solver_config(&self) -> &SolverConfig {
+        &self.solver
+    }
+}
+
 fn lower_laplacian_field(model: &PdeModel) -> Result<(FieldId, String), DiscretizationError> {
     if model.dimension != 3 {
         return Err(unsupported_model(format!(
