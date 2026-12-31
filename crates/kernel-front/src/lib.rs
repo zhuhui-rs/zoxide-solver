@@ -3,10 +3,11 @@
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::spanned::Spanned;
+use syn::visit_mut::VisitMut;
 use syn::{
-    BinOp, Block, Expr, ExprAssign, ExprBinary, ExprForLoop, FnArg, GenericArgument, ItemFn, Lit,
-    Local, Pat, PatType, PathArguments, PathSegment, RangeLimits, ReturnType, Safety, Signature,
-    Stmt, Type,
+    BinOp, Block, Expr, ExprAssign, ExprBinary, ExprForLoop, FnArg, GenericArgument, GenericParam,
+    ItemFn, Lit, Local, Pat, PatType, PathArguments, PathSegment, RangeLimits, ReturnType, Safety,
+    Signature, Stmt, Type, TypeParamBound,
 };
 
 /// Error produced while parsing, validating or expanding a kernel definition.
@@ -53,6 +54,78 @@ impl From<syn::Error> for KernelError {
         Self {
             message: error.to_string(),
             span: error.span(),
+        }
+    }
+}
+
+/// Registered compile-time strategy family (a DSL-level concept, not a Rust
+/// trait; strategy semantics live in the AST expansion so they stay
+/// backend-lowerable).
+struct StrategyFamily {
+    name: &'static str,
+    methods: &'static [StrategyMethod],
+    strategies: &'static [StrategyVariant],
+}
+
+/// One callable method of a strategy family.
+struct StrategyMethod {
+    name: &'static str,
+    arity: usize,
+}
+
+/// One registered strategy variant of a family.
+struct StrategyVariant {
+    suffix: &'static str,
+    kind: StrategyKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StrategyKind {
+    FirstOrderUpwind,
+    Central,
+}
+
+/// Built-in strategy family for face interpolation schemes.
+const INTERP_FAMILY: StrategyFamily = StrategyFamily {
+    name: "Interp",
+    methods: &[StrategyMethod {
+        name: "face_value",
+        arity: 3,
+    }],
+    strategies: &[
+        StrategyVariant {
+            suffix: "first_order_upwind",
+            kind: StrategyKind::FirstOrderUpwind,
+        },
+        StrategyVariant {
+            suffix: "central",
+            kind: StrategyKind::Central,
+        },
+    ],
+};
+
+const STRATEGY_FAMILIES: &[StrategyFamily] = &[INTERP_FAMILY];
+
+fn find_strategy_family(name: &str) -> Option<&'static StrategyFamily> {
+    STRATEGY_FAMILIES.iter().find(|family| family.name == name)
+}
+
+/// Validated strategy type parameter (e.g. `S: Interp`).
+struct StrategyParam {
+    type_ident: Ident,
+    family: &'static StrategyFamily,
+}
+
+/// Inline AST expansion of a strategy method call.
+fn expand_strategy_call(kind: StrategyKind, args: &[TokenStream]) -> TokenStream {
+    match kind {
+        StrategyKind::FirstOrderUpwind => {
+            let (flux, a, b) = (&args[0], &args[1], &args[2]);
+            quote!((if #flux > 0.0 { #a } else { #b }))
+        }
+        StrategyKind::Central => {
+            let (_flux, a, b) = (&args[0], &args[1], &args[2]);
+            quote!((0.5 * (#a + #b)))
         }
     }
 }
@@ -132,7 +205,7 @@ impl DomainKind {
 /// Parse, validate and expand a kernel definition token stream to CPU Rust code.
 pub fn expand_kernel_tokens(item: TokenStream) -> Result<TokenStream, KernelError> {
     let item: ItemFn = syn::parse2(item)?;
-    validate_signature(&item.sig)?;
+    let strategy = validate_signature(&item.sig)?;
     let params = parse_params(&item.sig)?;
     let for_loop = single_for_loop(&item.block)?;
     let domain = domain_kind(for_loop)?;
@@ -141,16 +214,38 @@ pub fn expand_kernel_tokens(item: TokenStream) -> Result<TokenStream, KernelErro
         name: loop_var.to_string(),
         mutable: false,
     }];
-    validate_block(&for_loop.body, &params, &mut locals)?;
-    let mut emit_locals = Vec::new();
-    let body = emit_block(&for_loop.body, &params, &mut emit_locals);
-    Ok(generate_cpu_function(
-        &item.sig.ident,
-        &params,
-        domain,
-        loop_var,
-        body,
-    ))
+    validate_block(&for_loop.body, &params, &mut locals, strategy.as_ref())?;
+    let output = match &strategy {
+        None => {
+            let mut emit_locals = Vec::new();
+            let body = emit_block(&for_loop.body, &params, &mut emit_locals);
+            generate_cpu_function(&item.sig.ident, &params, domain, loop_var, body)
+        }
+        Some(strategy) => {
+            let functions: Vec<TokenStream> = strategy
+                .family
+                .strategies
+                .iter()
+                .map(|variant| {
+                    let mut body = for_loop.body.clone();
+                    StrategyRewriter {
+                        strategy,
+                        kind: variant.kind,
+                    }
+                    .visit_block_mut(&mut body);
+                    let mut emit_locals = Vec::new();
+                    let emitted = emit_block(&body, &params, &mut emit_locals);
+                    let name = Ident::new(
+                        &format!("{}__{}", item.sig.ident, variant.suffix),
+                        Span::call_site(),
+                    );
+                    generate_cpu_function(&name, &params, domain, loop_var, emitted)
+                })
+                .collect();
+            quote!(#(#functions)*)
+        }
+    };
+    Ok(output)
 }
 
 /// Parse, validate and expand a kernel definition given as text.
@@ -176,10 +271,8 @@ pub fn expand_kernel(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-fn validate_signature(signature: &Signature) -> Result<(), KernelError> {
-    if !signature.generics.params.is_empty()
-        || signature.generics.where_clause.is_some()
-        || signature.asyncness.is_some()
+fn validate_signature(signature: &Signature) -> Result<Option<StrategyParam>, KernelError> {
+    if signature.asyncness.is_some()
         || signature.constness.is_some()
         || !matches!(signature.safety, Safety::Default)
         || signature.abi.is_some()
@@ -187,7 +280,7 @@ fn validate_signature(signature: &Signature) -> Result<(), KernelError> {
     {
         return Err(KernelError::new(
             signature.ident.span(),
-            "unsupported kernel signature: generics, async, const, unsafe, extern and variadic are not allowed",
+            "unsupported kernel signature: async, const, unsafe, extern and variadic are not allowed",
         ));
     }
     if !matches!(signature.output, ReturnType::Default) {
@@ -196,7 +289,72 @@ fn validate_signature(signature: &Signature) -> Result<(), KernelError> {
             "unsupported return type: kernel functions must return ()",
         ));
     }
-    Ok(())
+    parse_strategy_param(&signature.generics)
+}
+
+/// Parse the restricted strategy type parameter (`S: Interp`) from the
+/// signature generics, if present.
+fn parse_strategy_param(generics: &syn::Generics) -> Result<Option<StrategyParam>, KernelError> {
+    if let Some(where_clause) = &generics.where_clause {
+        return Err(KernelError::new(
+            where_clause.span(),
+            "unsupported kernel signature: where clauses are not allowed",
+        ));
+    }
+    if generics.params.is_empty() {
+        return Ok(None);
+    }
+    let mut params = generics.params.iter();
+    let Some(GenericParam::Type(type_param)) = params.next() else {
+        return Err(KernelError::new(
+            generics.span(),
+            "unsupported kernel signature: only a single strategy type parameter is allowed",
+        ));
+    };
+    if params.next().is_some() {
+        return Err(KernelError::new(
+            generics.span(),
+            "unsupported kernel signature: at most one strategy type parameter is allowed",
+        ));
+    }
+    let mut bounds = type_param.bounds.iter();
+    let Some(bound) = bounds.next() else {
+        return Err(KernelError::new(
+            type_param.ident.span(),
+            "unsupported strategy parameter: a strategy family bound like `S: Interp` is required",
+        ));
+    };
+    if bounds.next().is_some() {
+        return Err(KernelError::new(
+            type_param.bounds.span(),
+            "unsupported strategy parameter: exactly one strategy family bound is allowed",
+        ));
+    }
+    let TypeParamBound::Trait(trait_bound) = bound else {
+        return Err(KernelError::new(
+            bound.span(),
+            "unsupported strategy parameter: lifetime bounds are not allowed",
+        ));
+    };
+    if trait_bound.path.segments.len() != 1 || trait_bound.path.leading_colon.is_some() {
+        return Err(KernelError::new(
+            trait_bound.path.span(),
+            "unsupported strategy bound: expected a simple family name like `Interp`",
+        ));
+    }
+    let family_ident = &trait_bound.path.segments[0].ident;
+    let Some(family) = find_strategy_family(&family_ident.to_string()) else {
+        return Err(KernelError::new(
+            family_ident.span(),
+            format!(
+                "unsupported strategy family `{family_ident}`: registered families are `Interp`"
+            ),
+        ));
+    };
+    Ok(Some(StrategyParam {
+        type_ident: type_param.ident.clone(),
+        family,
+    }))
 }
 
 fn parse_params(signature: &Signature) -> Result<Vec<Param>, KernelError> {
@@ -443,10 +601,11 @@ fn validate_block(
     block: &Block,
     params: &[Param],
     locals: &mut Vec<LocalInfo>,
+    strategy: Option<&StrategyParam>,
 ) -> Result<(), KernelError> {
     let scope_len = locals.len();
     for statement in &block.stmts {
-        validate_statement(statement, params, locals)?;
+        validate_statement(statement, params, locals, strategy)?;
     }
     locals.truncate(scope_len);
     Ok(())
@@ -456,10 +615,11 @@ fn validate_statement(
     statement: &Stmt,
     params: &[Param],
     locals: &mut Vec<LocalInfo>,
+    strategy: Option<&StrategyParam>,
 ) -> Result<(), KernelError> {
     match statement {
-        Stmt::Local(local) => validate_local(local, params, locals),
-        Stmt::Expr(expr, _) => validate_expr_statement(expr, params, locals),
+        Stmt::Local(local) => validate_local(local, params, locals, strategy),
+        Stmt::Expr(expr, _) => validate_expr_statement(expr, params, locals, strategy),
         other => Err(unsupported_statement(other)),
     }
 }
@@ -475,6 +635,7 @@ fn validate_local(
     local: &Local,
     params: &[Param],
     locals: &mut Vec<LocalInfo>,
+    strategy: Option<&StrategyParam>,
 ) -> Result<(), KernelError> {
     let Pat::Type(typed) = &local.pat else {
         return Err(KernelError::new(
@@ -506,7 +667,7 @@ fn validate_local(
             "unsupported local initializer: else branches are not allowed",
         ));
     }
-    validate_expr(&init.expr, params, locals)?;
+    validate_expr(&init.expr, params, locals, strategy)?;
     locals.push(LocalInfo {
         name: ident.to_string(),
         mutable,
@@ -518,13 +679,14 @@ fn validate_expr_statement(
     expr: &Expr,
     params: &[Param],
     locals: &mut Vec<LocalInfo>,
+    strategy: Option<&StrategyParam>,
 ) -> Result<(), KernelError> {
     match expr {
-        Expr::Assign(assign) => validate_plain_assignment(assign, params, locals),
+        Expr::Assign(assign) => validate_plain_assignment(assign, params, locals, strategy),
         Expr::Binary(binary) if matches!(binary.op, BinOp::AddAssign(_) | BinOp::SubAssign(_)) => {
-            validate_compound_assignment(binary, params, locals)
+            validate_compound_assignment(binary, params, locals, strategy)
         }
-        Expr::ForLoop(for_loop) => validate_range_loop(for_loop, params, locals),
+        Expr::ForLoop(for_loop) => validate_range_loop(for_loop, params, locals, strategy),
         other => Err(unsupported_statement_expr(other)),
     }
 }
@@ -540,6 +702,7 @@ fn validate_plain_assignment(
     assignment: &ExprAssign,
     params: &[Param],
     locals: &[LocalInfo],
+    strategy: Option<&StrategyParam>,
 ) -> Result<(), KernelError> {
     match &*assignment.left {
         Expr::Index(index) => {
@@ -571,13 +734,14 @@ fn validate_plain_assignment(
             ));
         }
     }
-    validate_expr(&assignment.right, params, locals)
+    validate_expr(&assignment.right, params, locals, strategy)
 }
 
 fn validate_compound_assignment(
     assignment: &ExprBinary,
     params: &[Param],
     locals: &[LocalInfo],
+    strategy: Option<&StrategyParam>,
 ) -> Result<(), KernelError> {
     match &*assignment.left {
         Expr::Path(_) => {
@@ -617,7 +781,7 @@ fn validate_compound_assignment(
             ));
         }
     }
-    validate_expr(&assignment.right, params, locals)
+    validate_expr(&assignment.right, params, locals, strategy)
 }
 
 fn param_assignment_error(param: &Param, ident: &Ident) -> KernelError {
@@ -685,6 +849,7 @@ fn validate_range_loop(
     for_loop: &ExprForLoop,
     params: &[Param],
     locals: &mut Vec<LocalInfo>,
+    strategy: Option<&StrategyParam>,
 ) -> Result<(), KernelError> {
     let Expr::Range(range) = &*for_loop.expr else {
         return Err(KernelError::new(
@@ -711,12 +876,17 @@ fn validate_range_loop(
         name: loop_var.to_string(),
         mutable: false,
     });
-    let result = validate_block(&for_loop.body, params, locals);
+    let result = validate_block(&for_loop.body, params, locals, strategy);
     locals.pop();
     result
 }
 
-fn validate_expr(expr: &Expr, params: &[Param], locals: &[LocalInfo]) -> Result<(), KernelError> {
+fn validate_expr(
+    expr: &Expr,
+    params: &[Param],
+    locals: &[LocalInfo],
+    strategy: Option<&StrategyParam>,
+) -> Result<(), KernelError> {
     match expr {
         Expr::Lit(literal) => match &literal.lit {
             Lit::Float(_) => Ok(()),
@@ -725,7 +895,8 @@ fn validate_expr(expr: &Expr, params: &[Param], locals: &[LocalInfo]) -> Result<
                 "unsupported kernel expression: only f64 literals are allowed",
             )),
         },
-        Expr::Paren(paren) => validate_expr(&paren.expr, params, locals),
+        Expr::Paren(paren) => validate_expr(&paren.expr, params, locals, strategy),
+        Expr::Call(call) => validate_strategy_call(call, strategy, params, locals),
         Expr::Path(_) => {
             let ident = simple_ident(expr, "kernel expression")?;
             if local_mutability(locals, ident).is_some() {
@@ -778,8 +949,8 @@ fn validate_expr(expr: &Expr, params: &[Param], locals: &[LocalInfo]) -> Result<
                     "unsupported kernel expression: only + - * / operators are allowed",
                 ));
             }
-            validate_expr(&binary.left, params, locals)?;
-            validate_expr(&binary.right, params, locals)
+            validate_expr(&binary.left, params, locals, strategy)?;
+            validate_expr(&binary.right, params, locals, strategy)
         }
         other => Err(KernelError::new(
             other.span(),
@@ -793,6 +964,110 @@ fn view_must_be_indexed(expr: &Expr) -> KernelError {
         expr.span(),
         "unsupported kernel expression: view parameters must be indexed",
     )
+}
+
+/// Validate a strategy method call like `S::face_value(flux, a, b)`.
+fn validate_strategy_call(
+    call: &syn::ExprCall,
+    strategy: Option<&StrategyParam>,
+    params: &[Param],
+    locals: &[LocalInfo],
+) -> Result<(), KernelError> {
+    let Some(strategy) = strategy else {
+        return Err(KernelError::new(
+            call.func.span(),
+            "unsupported kernel expression: function calls are not allowed",
+        ));
+    };
+    let Expr::Path(func_path) = &*call.func else {
+        return Err(KernelError::new(
+            call.func.span(),
+            "unsupported kernel expression: expected a strategy call like S::face_value(...)",
+        ));
+    };
+    if func_path.qself.is_some() || func_path.path.segments.len() != 2 {
+        return Err(KernelError::new(
+            func_path.span(),
+            "unsupported kernel expression: expected a strategy call like S::face_value(...)",
+        ));
+    }
+    let type_segment = &func_path.path.segments[0];
+    let method_segment = &func_path.path.segments[1];
+    if type_segment.ident != strategy.type_ident {
+        return Err(KernelError::new(
+            type_segment.ident.span(),
+            format!(
+                "unsupported call: `{}` is not the kernel strategy type parameter `{}`",
+                type_segment.ident, strategy.type_ident
+            ),
+        ));
+    }
+    if !matches!(method_segment.arguments, PathArguments::None) {
+        return Err(KernelError::new(
+            method_segment.arguments.span(),
+            "unsupported strategy call: method type arguments are not allowed",
+        ));
+    }
+    let method_name = method_segment.ident.to_string();
+    let Some(method) = strategy
+        .family
+        .methods
+        .iter()
+        .find(|method| method.name == method_name)
+    else {
+        return Err(KernelError::new(
+            method_segment.ident.span(),
+            format!(
+                "unknown strategy method `{}` on family `{}`",
+                method_segment.ident, strategy.family.name
+            ),
+        ));
+    };
+    if call.args.len() != method.arity {
+        return Err(KernelError::new(
+            method_segment.ident.span(),
+            format!(
+                "strategy method `{}` expects {} arguments, got {}",
+                method.name,
+                method.arity,
+                call.args.len()
+            ),
+        ));
+    }
+    for argument in &call.args {
+        validate_expr(argument, params, locals, Some(strategy))?;
+    }
+    Ok(())
+}
+
+/// Extract the argument token streams of a strategy call if `expr` is one.
+fn strategy_call_args(expr: &Expr, strategy: &StrategyParam) -> Option<Vec<TokenStream>> {
+    let Expr::Call(call) = expr else { return None };
+    let Expr::Path(func_path) = &*call.func else {
+        return None;
+    };
+    if func_path.path.segments.len() != 2 || func_path.path.segments[0].ident != strategy.type_ident
+    {
+        return None;
+    }
+    Some(call.args.iter().map(|argument| quote!(#argument)).collect())
+}
+
+/// Rewrites validated strategy calls into their registered AST expansion.
+struct StrategyRewriter<'a> {
+    strategy: &'a StrategyParam,
+    kind: StrategyKind,
+}
+
+impl VisitMut for StrategyRewriter<'_> {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        if let Some(args) = strategy_call_args(expr, self.strategy) {
+            let expanded = expand_strategy_call(self.kind, &args);
+            *expr = syn::parse2(expanded).expect("strategy expansion must parse as an expression");
+            return;
+        }
+        syn::visit_mut::visit_expr_mut(self, expr);
+    }
 }
 
 fn validate_index_expr(
