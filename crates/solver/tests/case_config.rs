@@ -231,6 +231,13 @@ fn rejects_unknown_boundary_kind_and_solver_method() {
 }
 
 #[test]
+fn parses_bicgstab_solver_method() {
+    let input = VALID.replace("method = \"pcg\"", "method = \"bicgstab\"");
+    let config = parse_case_config_str(&input, Path::new("case")).expect("bicgstab must parse");
+    assert_eq!(config.solver.method, SolverMethod::Bicgstab);
+}
+
+#[test]
 fn rejects_invalid_solver_parameters() {
     let cases = [
         (
