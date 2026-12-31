@@ -19,6 +19,7 @@ fn expected_laplace3d() -> PdeModel {
             kind: FieldKind::Scalar,
         }],
         vec![],
+        vec![],
         vec![Equation::new(residual)],
     )
 }

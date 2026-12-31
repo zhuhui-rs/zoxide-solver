@@ -19,3 +19,13 @@ impl ParamId {
         Self(index)
     }
 }
+
+/// Identifier of a declared vector group (a named tuple of scalar fields).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VectorId(pub u32);
+
+impl VectorId {
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+}

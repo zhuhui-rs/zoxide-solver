@@ -33,6 +33,7 @@ fn laplace_model_with_field(field_name: &str) -> PdeModel {
             kind: FieldKind::Scalar,
         }],
         vec![],
+        vec![],
         vec![Equation::new(residual)],
     )
 }
@@ -225,6 +226,7 @@ fn unsupported_model_returns_structured_discretization_error() {
             name: "U".to_owned(),
             kind: FieldKind::Scalar,
         }],
+        vec![],
         vec![],
         vec![Equation::new(PdeExpr::Binary(
             BinaryOp::Add,

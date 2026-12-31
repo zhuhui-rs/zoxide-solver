@@ -2,7 +2,7 @@
 
 use pde_model::{
     BinaryOp, Equation, FieldDecl, FieldId, FieldKind, OperatorId, ParamId, ParameterDecl, PdeExpr,
-    PdeModel, ScalarType, UnaryOp,
+    PdeModel, ScalarType, UnaryOp, VectorDecl, VectorId,
 };
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
@@ -58,10 +58,17 @@ impl From<syn::Error> for PdeError {
     }
 }
 
+/// Unvalidated vector group declaration as written in the model source.
+struct RawVector {
+    name: Ident,
+    components: Vec<Ident>,
+}
+
 struct RawModel {
     name: Option<LitStr>,
     dimension: Option<LitInt>,
     fields: Option<Vec<FieldDecl>>,
+    vectors: Option<Vec<RawVector>>,
     parameters: Option<Vec<ParameterDecl>>,
     equation: Option<TokenStream>,
 }
@@ -72,6 +79,7 @@ impl Parse for RawModel {
             name: None,
             dimension: None,
             fields: None,
+            vectors: None,
             parameters: None,
             equation: None,
         };
@@ -101,6 +109,12 @@ impl Parse for RawModel {
                     }
                     raw.fields = Some(parse_fields(input)?);
                 }
+                "vectors" => {
+                    if raw.vectors.is_some() {
+                        return Err(syn::Error::new(key.span(), "duplicate section `vectors`"));
+                    }
+                    raw.vectors = Some(parse_vectors_block(input)?);
+                }
                 "parameters" => {
                     if raw.parameters.is_some() {
                         return Err(syn::Error::new(
@@ -129,6 +143,71 @@ impl Parse for RawModel {
 
         Ok(raw)
     }
+}
+
+/// Parse the `vectors { U = (Ux, Uy, Uz), ... }` section (resolution deferred).
+fn parse_vectors_block(input: ParseStream<'_>) -> syn::Result<Vec<RawVector>> {
+    let content;
+    braced!(content in input);
+    let mut vectors: Vec<RawVector> = Vec::new();
+    while !content.is_empty() {
+        let name: Ident = content.parse()?;
+        content.parse::<Token![=]>()?;
+        let inner;
+        parenthesized!(inner in content);
+        let components: Vec<Ident> = Punctuated::<Ident, Token![,]>::parse_terminated(&inner)?
+            .into_iter()
+            .collect();
+        if vectors.iter().any(|vector| vector.name == name) {
+            return Err(syn::Error::new(name.span(), "duplicate vector group"));
+        }
+        vectors.push(RawVector { name, components });
+        if !content.is_empty() {
+            content.parse::<Token![,]>()?;
+        }
+    }
+    Ok(vectors)
+}
+
+/// Resolve raw vector declarations against declared fields and the dimension.
+fn resolve_vectors(
+    raw: Vec<RawVector>,
+    fields: &[FieldDecl],
+    dimension: usize,
+) -> Result<Vec<VectorDecl>, PdeError> {
+    let mut vectors = Vec::with_capacity(raw.len());
+    for raw_vector in raw {
+        if raw_vector.components.len() != dimension {
+            return Err(PdeError::new(
+                raw_vector.name.span(),
+                format!(
+                    "vector group `{}` must have {dimension} components, got {}",
+                    raw_vector.name,
+                    raw_vector.components.len()
+                ),
+            ));
+        }
+        let mut components = Vec::with_capacity(dimension);
+        for component in &raw_vector.components {
+            let field = fields
+                .iter()
+                .find(|field| field.name == component.to_string())
+                .ok_or_else(|| {
+                    PdeError::new(
+                        component.span(),
+                        format!("undeclared field `{component}` in vector group"),
+                    )
+                })?;
+            components.push(field.id);
+        }
+        let id = VectorId::new(vectors.len() as u32);
+        vectors.push(VectorDecl {
+            id,
+            name: raw_vector.name.to_string(),
+            components,
+        });
+    }
+    Ok(vectors)
 }
 
 fn parse_fields(input: ParseStream<'_>) -> syn::Result<Vec<FieldDecl>> {
@@ -206,14 +285,21 @@ fn parse_parameters(input: ParseStream<'_>) -> syn::Result<Vec<ParameterDecl>> {
     Ok(parameters)
 }
 
+/// Name-resolution context for equation parsing.
+struct ParseContext<'a> {
+    fields: &'a [FieldDecl],
+    vectors: &'a [VectorDecl],
+    parameters: &'a [ParameterDecl],
+}
+
 fn parse_equation_block(
     tokens: TokenStream,
-    fields: &[FieldDecl],
+    context: &ParseContext<'_>,
 ) -> Result<Vec<Equation>, PdeError> {
     let parser = |input: ParseStream<'_>| -> syn::Result<Vec<Equation>> {
         let mut equations = Vec::new();
         while !input.is_empty() {
-            equations.push(Equation::new(parse_equation(input, fields)?));
+            equations.push(Equation::new(parse_equation(input, context)?));
         }
         Ok(equations)
     };
@@ -221,59 +307,85 @@ fn parse_equation_block(
     parser.parse2(tokens).map_err(PdeError::from)
 }
 
-fn parse_equation(input: ParseStream<'_>, fields: &[FieldDecl]) -> syn::Result<PdeExpr> {
-    let lhs = parse_term(input, fields)?;
+fn parse_equation(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
+    let lhs = parse_expr(input, context)?;
     if !input.peek(Token![=]) {
         return Err(syn::Error::new(
             input.span(),
-            "unsupported equation expression: expected `=` after a single term",
+            "unsupported equation expression: expected `=`",
         ));
     }
     input.parse::<Token![=]>()?;
-    let rhs = parse_term(input, fields)?;
+    let rhs = parse_expr(input, context)?;
     input.parse::<Token![;]>()?;
     Ok(PdeExpr::Binary(BinaryOp::Sub, Box::new(lhs), Box::new(rhs)))
 }
 
-fn parse_term(input: ParseStream<'_>, fields: &[FieldDecl]) -> syn::Result<PdeExpr> {
-    if input.peek(Ident) && input.peek2(syn::token::Paren) {
-        let operator: Ident = input.parse()?;
-        if operator != "laplacian" {
-            return Err(syn::Error::new(
-                operator.span(),
-                format!("unsupported operator `{operator}`"),
-            ));
+/// Additive precedence level: `term (('+' | '-') term)*`.
+fn parse_expr(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
+    let mut lhs = parse_term_expr(input, context)?;
+    loop {
+        if input.peek(Token![+]) {
+            input.parse::<Token![+]>()?;
+            let rhs = parse_term_expr(input, context)?;
+            lhs = PdeExpr::Binary(BinaryOp::Add, Box::new(lhs), Box::new(rhs));
+        } else if input.peek(Token![-]) {
+            input.parse::<Token![-]>()?;
+            let rhs = parse_term_expr(input, context)?;
+            lhs = PdeExpr::Binary(BinaryOp::Sub, Box::new(lhs), Box::new(rhs));
+        } else {
+            break;
         }
+    }
+    Ok(lhs)
+}
 
-        let args;
-        parenthesized!(args in input);
-        let args: Punctuated<Ident, Token![,]> = Punctuated::parse_terminated(&args)?;
-        if args.len() != 1 {
-            return Err(syn::Error::new(
-                operator.span(),
-                format!(
-                    "laplacian expects exactly 1 field argument, got {}",
-                    args.len()
-                ),
-            ));
+/// Multiplicative precedence level: `factor (('*' | '/') factor)*`.
+fn parse_term_expr(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
+    let mut lhs = parse_factor(input, context)?;
+    loop {
+        if input.peek(Token![*]) {
+            input.parse::<Token![*]>()?;
+            let rhs = parse_factor(input, context)?;
+            lhs = PdeExpr::Binary(BinaryOp::Mul, Box::new(lhs), Box::new(rhs));
+        } else if input.peek(Token![/]) {
+            input.parse::<Token![/]>()?;
+            let rhs = parse_factor(input, context)?;
+            lhs = PdeExpr::Binary(BinaryOp::Div, Box::new(lhs), Box::new(rhs));
+        } else {
+            break;
         }
-        let field_ident = args.first().expect("laplacian arity checked above");
-        let field_name = field_ident.to_string();
-        let field = fields
+    }
+    Ok(lhs)
+}
+
+fn parse_factor(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
+    if input.peek(syn::token::Paren) {
+        let content;
+        parenthesized!(content in input);
+        return parse_expr(&content, context);
+    }
+    if input.peek(Ident) && input.peek2(syn::token::Paren) {
+        return parse_operator_call(input, context);
+    }
+    if input.peek(Ident) {
+        let ident: Ident = input.parse()?;
+        let name = ident.to_string();
+        if let Some(field) = context.fields.iter().find(|field| field.name == name) {
+            return Ok(PdeExpr::FieldRef(field.id));
+        }
+        if let Some(parameter) = context
+            .parameters
             .iter()
-            .find(|field| field.name == field_name)
-            .ok_or_else(|| {
-                syn::Error::new(
-                    field_ident.span(),
-                    format!("undeclared field `{field_name}` in laplacian(...)"),
-                )
-            })?;
-        return Ok(PdeExpr::Call(
-            OperatorId::Laplacian,
-            vec![PdeExpr::FieldRef(field.id)],
+            .find(|parameter| parameter.name == name)
+        {
+            return Ok(PdeExpr::ParamRef(parameter.id));
+        }
+        return Err(syn::Error::new(
+            ident.span(),
+            format!("undeclared identifier `{name}`"),
         ));
     }
-
     if input.peek(Lit) {
         let literal: Lit = input.parse()?;
         return match literal {
@@ -290,6 +402,88 @@ fn parse_term(input: ParseStream<'_>, fields: &[FieldDecl]) -> syn::Result<PdeEx
         input.span(),
         "unsupported equation expression term",
     ))
+}
+
+fn parse_operator_call(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
+    let operator: Ident = input.parse()?;
+    let args;
+    parenthesized!(args in input);
+    let args: Punctuated<Ident, Token![,]> = Punctuated::parse_terminated(&args)?;
+    match operator.to_string().as_str() {
+        "laplacian" => {
+            if args.len() != 1 {
+                return Err(syn::Error::new(
+                    operator.span(),
+                    format!(
+                        "laplacian expects exactly 1 field argument, got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let argument = args.first().expect("laplacian arity checked above");
+            let field = resolve_field(context, argument, "laplacian")?;
+            Ok(PdeExpr::Call(
+                OperatorId::Laplacian,
+                vec![PdeExpr::FieldRef(field.id)],
+            ))
+        }
+        "div" => {
+            if args.len() != 2 {
+                return Err(syn::Error::new(
+                    operator.span(),
+                    format!("div expects exactly 2 arguments, got {}", args.len()),
+                ));
+            }
+            let field_argument = args.first().expect("div arity checked above");
+            let vector_argument = args.iter().nth(1).expect("div arity checked above");
+            let field = resolve_field(context, field_argument, "div")?;
+            let vector_name = vector_argument.to_string();
+            if let Some(vector) = context
+                .vectors
+                .iter()
+                .find(|vector| vector.name == vector_name)
+            {
+                return Ok(PdeExpr::Call(
+                    OperatorId::Div,
+                    vec![PdeExpr::FieldRef(field.id), PdeExpr::VectorRef(vector.id)],
+                ));
+            }
+            if context.fields.iter().any(|field| field.name == vector_name) {
+                return Err(syn::Error::new(
+                    vector_argument.span(),
+                    format!(
+                        "div expects a vector group as second argument, `{vector_name}` is a field"
+                    ),
+                ));
+            }
+            Err(syn::Error::new(
+                vector_argument.span(),
+                format!("undeclared vector group `{vector_name}`"),
+            ))
+        }
+        other => Err(syn::Error::new(
+            operator.span(),
+            format!("unsupported operator `{other}`"),
+        )),
+    }
+}
+
+fn resolve_field<'a>(
+    context: &ParseContext<'a>,
+    argument: &Ident,
+    operator: &str,
+) -> syn::Result<&'a FieldDecl> {
+    let name = argument.to_string();
+    context
+        .fields
+        .iter()
+        .find(|field| field.name == name)
+        .ok_or_else(|| {
+            syn::Error::new(
+                argument.span(),
+                format!("undeclared field `{name}` in {operator}(...)"),
+            )
+        })
 }
 
 /// Parse a pde! model definition from a string.
@@ -313,15 +507,22 @@ pub fn parse_pde_tokens(tokens: TokenStream) -> Result<PdeModel, PdeError> {
     let fields = raw
         .fields
         .ok_or_else(|| PdeError::new(Span::call_site(), "missing required section `fields`"))?;
+    let vectors = resolve_vectors(raw.vectors.unwrap_or_default(), &fields, dimension)?;
     let parameters = raw.parameters.unwrap_or_default();
     let equation_tokens = raw
         .equation
         .ok_or_else(|| PdeError::new(Span::call_site(), "missing required section `equation`"))?;
-    let equations = parse_equation_block(equation_tokens, &fields)?;
+    let context = ParseContext {
+        fields: &fields,
+        vectors: &vectors,
+        parameters: &parameters,
+    };
+    let equations = parse_equation_block(equation_tokens, &context)?;
     Ok(PdeModel::new(
         name.value(),
         dimension,
         fields,
+        vectors,
         parameters,
         equations,
     ))
@@ -340,6 +541,7 @@ fn model_to_tokens(model: &PdeModel) -> TokenStream {
     let dimension = model.dimension;
     let schema_version = model.schema_version;
     let fields = model.fields.iter().map(field_to_tokens);
+    let vectors = model.vectors.iter().map(vector_to_tokens);
     let parameters = model.parameters.iter().map(parameter_to_tokens);
     let equations = model.equations.iter().map(equation_to_tokens);
     quote! {
@@ -347,9 +549,26 @@ fn model_to_tokens(model: &PdeModel) -> TokenStream {
             name: ::std::string::String::from(#name),
             dimension: #dimension,
             fields: ::std::vec![#(#fields),*],
+            vectors: ::std::vec![#(#vectors),*],
             parameters: ::std::vec![#(#parameters),*],
             equations: ::std::vec![#(#equations),*],
             schema_version: #schema_version,
+        }
+    }
+}
+
+fn vector_to_tokens(vector: &VectorDecl) -> TokenStream {
+    let id = vector.id.0;
+    let name = &vector.name;
+    let components = vector.components.iter().map(|component| {
+        let id = component.0;
+        quote!(::pde_model::FieldId::new(#id))
+    });
+    quote! {
+        ::pde_model::VectorDecl {
+            id: ::pde_model::VectorId::new(#id),
+            name: ::std::string::String::from(#name),
+            components: ::std::vec![#(#components),*],
         }
     }
 }
@@ -400,6 +619,10 @@ fn expr_to_tokens(expr: &PdeExpr) -> TokenStream {
             let id = id.0;
             quote!(::pde_model::PdeExpr::ParamRef(::pde_model::ParamId::new(#id)))
         }
+        PdeExpr::VectorRef(id) => {
+            let id = id.0;
+            quote!(::pde_model::PdeExpr::VectorRef(::pde_model::VectorId::new(#id)))
+        }
         PdeExpr::Unary(operator, operand) => {
             let operator = unary_to_tokens(*operator);
             let operand = expr_to_tokens(operand);
@@ -445,6 +668,7 @@ fn binary_to_tokens(operator: BinaryOp) -> TokenStream {
 fn operator_to_tokens(operator: OperatorId) -> TokenStream {
     match operator {
         OperatorId::Laplacian => quote!(::pde_model::OperatorId::Laplacian),
+        OperatorId::Div => quote!(::pde_model::OperatorId::Div),
     }
 }
 
@@ -479,6 +703,7 @@ mod tests {
                 name: "U".to_owned(),
                 kind: FieldKind::Scalar,
             }],
+            vec![],
             vec![ParameterDecl {
                 id: ParamId::new(0),
                 name: "c".to_owned(),

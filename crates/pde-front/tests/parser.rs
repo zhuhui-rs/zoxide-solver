@@ -39,6 +39,7 @@ fn expected_laplace() -> PdeModel {
             kind: FieldKind::Scalar,
         }],
         vec![],
+        vec![],
         vec![Equation::new(laplace_residual(FieldId::new(0)))],
     )
 }
@@ -47,7 +48,7 @@ fn expected_laplace() -> PdeModel {
 fn parses_laplace3d_exact_model() {
     let model = parse_pde_str(LAPLACE).expect("valid laplace3d model");
     assert_eq!(model, expected_laplace());
-    assert_eq!(model.schema_version, 1);
+    assert_eq!(model.schema_version, 2);
 }
 
 #[test]
@@ -250,7 +251,7 @@ name = "m";
 dimension = 3;
 fields { U: Scalar, }
 parameters { }
-equation { div(U) = 0; }
+equation { curl(U) = 0; }
 "#;
     let err = parse_pde_str(bad_operator).expect_err("unsupported operator must fail");
     assert!(
@@ -264,7 +265,7 @@ name = "m";
 dimension = 3;
 fields { U: Scalar, }
 parameters { }
-equation { laplacian(U) + 1 = 0; }
+equation { laplacian(U) ^ 2 = 0; }
 "#;
     let err = parse_pde_str(bad_expression).expect_err("unsupported equation must fail");
     assert!(
@@ -295,4 +296,159 @@ fn error_exposes_message_display_span_and_std_error() {
 
     fn assert_std_error<T: std::error::Error>() {}
     assert_std_error::<PdeError>();
+}
+
+const ADVECTION: &str = r#"
+name = "advection_diffusion";
+dimension = 3;
+fields {
+    T: Scalar,
+    Ux: Scalar,
+    Uy: Scalar,
+    Uz: Scalar,
+}
+vectors {
+    U = (Ux, Uy, Uz),
+}
+parameters {
+}
+equation {
+    div(T, U) - 0.1 * laplacian(T) = 0;
+}
+"#;
+
+fn expected_advection() -> PdeModel {
+    let field = |id: u32, name: &str| FieldDecl {
+        id: FieldId::new(id),
+        name: name.to_owned(),
+        kind: FieldKind::Scalar,
+    };
+    PdeModel::new(
+        "advection_diffusion",
+        3,
+        vec![
+            field(0, "T"),
+            field(1, "Ux"),
+            field(2, "Uy"),
+            field(3, "Uz"),
+        ],
+        vec![pde_model::VectorDecl {
+            id: pde_model::VectorId::new(0),
+            name: "U".to_owned(),
+            components: vec![FieldId::new(1), FieldId::new(2), FieldId::new(3)],
+        }],
+        vec![],
+        vec![Equation::new(PdeExpr::Binary(
+            BinaryOp::Sub,
+            Box::new(PdeExpr::Binary(
+                BinaryOp::Sub,
+                Box::new(PdeExpr::Call(
+                    OperatorId::Div,
+                    vec![
+                        PdeExpr::FieldRef(FieldId::new(0)),
+                        PdeExpr::VectorRef(pde_model::VectorId::new(0)),
+                    ],
+                )),
+                Box::new(PdeExpr::Binary(
+                    BinaryOp::Mul,
+                    Box::new(PdeExpr::Const(0.1)),
+                    Box::new(PdeExpr::Call(
+                        OperatorId::Laplacian,
+                        vec![PdeExpr::FieldRef(FieldId::new(0))],
+                    )),
+                )),
+            )),
+            Box::new(PdeExpr::Const(0.0)),
+        ))],
+    )
+}
+
+#[test]
+fn parses_vectors_block_and_div_expression() {
+    let model = parse_pde_str(ADVECTION).expect("valid advection model");
+    assert_eq!(model, expected_advection());
+    assert_eq!(model.schema_version, 2);
+}
+
+#[test]
+fn parses_precedence_parentheses_and_param_reference() {
+    let model = parse_pde_str(
+        r#"
+name = "precedence";
+dimension = 3;
+fields {
+    T: Scalar,
+    Ux: Scalar,
+}
+vectors {
+    U = (Ux, Ux, Ux),
+}
+parameters {
+    gamma: f64,
+}
+equation {
+    gamma * laplacian(T) - (T + Ux) / 2.0 = 0;
+}
+"#,
+    )
+    .expect("valid precedence model");
+    let expected = PdeExpr::Binary(
+        BinaryOp::Sub,
+        Box::new(PdeExpr::Binary(
+            BinaryOp::Sub,
+            Box::new(PdeExpr::Binary(
+                BinaryOp::Mul,
+                Box::new(PdeExpr::ParamRef(ParamId::new(0))),
+                Box::new(PdeExpr::Call(
+                    OperatorId::Laplacian,
+                    vec![PdeExpr::FieldRef(FieldId::new(0))],
+                )),
+            )),
+            Box::new(PdeExpr::Binary(
+                BinaryOp::Div,
+                Box::new(PdeExpr::Binary(
+                    BinaryOp::Add,
+                    Box::new(PdeExpr::FieldRef(FieldId::new(0))),
+                    Box::new(PdeExpr::FieldRef(FieldId::new(1))),
+                )),
+                Box::new(PdeExpr::Const(2.0)),
+            )),
+        )),
+        Box::new(PdeExpr::Const(0.0)),
+    );
+    assert_eq!(model.equations, vec![Equation::new(expected)]);
+}
+
+fn expect_parse_error(input: &str, needle: &str) {
+    let err = parse_pde_str(input).expect_err("model must be rejected");
+    let message = err.message().to_ascii_lowercase();
+    assert!(
+        message.contains(&needle.to_ascii_lowercase()),
+        "message: {}",
+        err.message()
+    );
+}
+
+#[test]
+fn rejects_vector_with_undeclared_component() {
+    expect_parse_error(
+        &ADVECTION.replace("U = (Ux, Uy, Uz)", "U = (Ux, Uy, Uu)"),
+        "undeclared",
+    );
+}
+
+#[test]
+fn rejects_vector_with_wrong_component_count() {
+    expect_parse_error(&ADVECTION.replace("U = (Ux, Uy, Uz)", "U = (Ux, Uy)"), "3");
+    expect_parse_error(
+        &ADVECTION.replace("U = (Ux, Uy, Uz)", "U = (Ux, Uy, Uz, Ux)"),
+        "3",
+    );
+}
+
+#[test]
+fn rejects_div_with_wrong_argument_kinds() {
+    expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T)"), "2");
+    expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T, Ux)"), "vector");
+    expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T, V)"), "undeclared");
 }

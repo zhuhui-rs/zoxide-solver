@@ -30,6 +30,7 @@ fn laplace_model() -> PdeModel {
             kind: FieldKind::Scalar,
         }],
         vec![],
+        vec![],
         vec![Equation::new(residual)],
     )
 }
@@ -264,6 +265,7 @@ fn rejects_unsupported_model_equations() {
             kind: FieldKind::Scalar,
         }],
         vec![],
+        vec![],
         vec![Equation::new(PdeExpr::Const(0.0))],
     );
     let resolved = resolved_with(unsupported, laplace_case(), 1);
@@ -277,6 +279,7 @@ fn rejects_unsupported_model_equations() {
             name: "U".to_owned(),
             kind: FieldKind::Scalar,
         }],
+        vec![],
         vec![],
         vec![Equation::new(PdeExpr::Binary(
             BinaryOp::Sub,
@@ -308,6 +311,7 @@ fn rejects_boundary_bindings_for_a_different_field() {
                 kind: FieldKind::Scalar,
             },
         ],
+        vec![],
         vec![],
         vec![Equation::new(PdeExpr::Binary(
             BinaryOp::Sub,
@@ -379,6 +383,7 @@ fn covers_model_lowering_variants_and_errors() {
         3,
         fields(),
         vec![],
+        vec![],
         vec![Equation::new(laplacian_call())],
     );
     let resolved = resolved_with(bare, laplace_case(), 1);
@@ -392,12 +397,13 @@ fn covers_model_lowering_variants_and_errors() {
         2,
         fields(),
         vec![],
+        vec![],
         vec![Equation::new(laplacian_call())],
     );
     let resolved = resolved_with(dimension_2, laplace_case(), 1);
     expect_discretization_error(&resolved, "dimension");
 
-    let no_equations = PdeModel::new("empty", 3, fields(), vec![], vec![]);
+    let no_equations = PdeModel::new("empty", 3, fields(), vec![], vec![], vec![]);
     let resolved = resolved_with(no_equations, laplace_case(), 1);
     expect_discretization_error(&resolved, "equation");
 
@@ -405,6 +411,7 @@ fn covers_model_lowering_variants_and_errors() {
         "arity",
         3,
         fields(),
+        vec![],
         vec![],
         vec![Equation::new(PdeExpr::Call(OperatorId::Laplacian, vec![]))],
     );
@@ -415,6 +422,7 @@ fn covers_model_lowering_variants_and_errors() {
         "const_arg",
         3,
         fields(),
+        vec![],
         vec![],
         vec![Equation::new(PdeExpr::Call(
             OperatorId::Laplacian,
@@ -429,6 +437,7 @@ fn covers_model_lowering_variants_and_errors() {
         3,
         fields(),
         vec![],
+        vec![],
         vec![Equation::new(PdeExpr::Call(
             OperatorId::Laplacian,
             vec![PdeExpr::FieldRef(FieldId::new(9))],
@@ -441,6 +450,7 @@ fn covers_model_lowering_variants_and_errors() {
         "sub",
         3,
         fields(),
+        vec![],
         vec![],
         vec![Equation::new(PdeExpr::Binary(
             BinaryOp::Sub,
