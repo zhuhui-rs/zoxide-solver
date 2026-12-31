@@ -7,6 +7,18 @@ name = "backend"
 version = "0.1.0"
 
 [[package]]
+name = "discretization-fvm"
+version = "0.1.0"
+dependencies = [
+ "fvm-kernels",
+ "linalg",
+ "mesh-core",
+ "mesh-gen",
+ "pde-model",
+ "solver",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

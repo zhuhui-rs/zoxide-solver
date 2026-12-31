@@ -2,9 +2,11 @@
 
 mod block_csr;
 mod kernels;
+mod pcg;
 
 pub use block_csr::{BlockCsrMatrix, BlockCsrPattern, LinAlgError};
 pub use kernels::{axpy, copy, csr_spmv, dot, jacobi_apply, norm_sq, scale};
+pub use pcg::{solve_pcg, PcgOptions, PcgSolution};
 
 /// Euclidean norm of a vector computed through the single-source norm_sq kernel.
 pub fn norm(x: &[f64]) -> f64 {

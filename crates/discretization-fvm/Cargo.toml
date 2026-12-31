@@ -1,0 +1,18 @@
+[package]
+name = "discretization-fvm"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+pde-model.workspace = true
+mesh-core.workspace = true
+solver = { path = "../solver" }
+linalg = { path = "../linalg" }
+fvm-kernels = { path = "../fvm-kernels" }
+
+[dev-dependencies]
+mesh-gen.workspace = true
