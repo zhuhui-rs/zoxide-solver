@@ -191,7 +191,7 @@ fn resolve_vectors(
         for component in &raw_vector.components {
             let field = fields
                 .iter()
-                .find(|field| field.name == component.to_string())
+                .find(|field| *component == field.name)
                 .ok_or_else(|| {
                     PdeError::new(
                         component.span(),
