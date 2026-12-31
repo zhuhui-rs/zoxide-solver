@@ -20,6 +20,14 @@ fn analytic(x: f64) -> f64 {
     ((PE * x).exp() - 1.0) / (PE.exp() - 1.0)
 }
 
+fn norm3(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
 fn advection_case() -> CaseConfig {
     let text = r#"
 schema_version = 1
@@ -118,16 +126,39 @@ fn advection_acceptance_l2_order_conservation_determinism() {
     assert!(order_a >= 0.8, "order 16->32: {order_a}");
     assert!(order_b >= 0.8, "order 32->64: {order_b}");
 
-    // Mass conservation: net convective flux through the boundary must balance.
-    let (_, geometry) = solve_advection(8);
-    let n_internal = geometry.topology.n_internal_faces;
-    let imbalance: f64 = geometry.face_area_vectors[n_internal..]
-        .iter()
-        .map(|area| area[0])
-        .sum();
+    // Mass conservation: global discrete balance of convective + diffusive
+    // fluxes through the Dirichlet boundary, computed from the solved field
+    // with an independent recomputation (u = (1,0,0), gamma = 0.1).
+    let (solution, geometry) = solve_advection(8);
+    let mesh = &geometry.topology.mesh;
+    let mut net_flux = 0.0;
+    for patch in &mesh.boundaries {
+        let boundary_value = match patch.name.as_str() {
+            "left" => 0.0,
+            "right" => 1.0,
+            _ => continue, // zero-flux Neumann patches
+        };
+        let start = patch.start_face as usize;
+        let end = start + patch.n_faces as usize;
+        for face in start..end {
+            let owner = mesh.owner[face] as usize;
+            let area_vector = geometry.face_area_vectors[face];
+            let phi = area_vector[0];
+            let t_cell = solution.values[owner];
+            let t_face = if phi > 0.0 { t_cell } else { boundary_value };
+            let convective = phi * t_face;
+            let area = norm3(area_vector);
+            let distance = norm3(sub3(
+                geometry.face_centers[face],
+                geometry.cell_centers[owner],
+            ));
+            let diffusive = 0.1 * area / distance * (t_cell - boundary_value);
+            net_flux += convective + diffusive;
+        }
+    }
     assert!(
-        imbalance.abs() <= 1e-12,
-        "boundary flux imbalance: {imbalance:e}"
+        net_flux.abs() <= 1e-12,
+        "net boundary flux imbalance: {net_flux:e}"
     );
 
     // Determinism: repeated solve is bitwise identical.
