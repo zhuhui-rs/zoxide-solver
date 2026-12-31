@@ -48,9 +48,21 @@ impl std::fmt::Display for SolveError {
 
 impl std::error::Error for SolveError {}
 
+/// Solution strategy contract accepting a minimal steady linear problem.
+pub trait SolutionStrategy {
+    /// Solve the steady linear problem.
+    fn solve<P: SteadyLinearProblem>(&self, problem: &P) -> Result<SteadySolution, SolveError>;
+}
+
 /// Steady linear solution strategy.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SteadyLinearSolve;
+
+impl SolutionStrategy for SteadyLinearSolve {
+    fn solve<P: SteadyLinearProblem>(&self, problem: &P) -> Result<SteadySolution, SolveError> {
+        SteadyLinearSolve::solve(self, problem)
+    }
+}
 
 impl SteadyLinearSolve {
     /// Solve a steady linear problem through the strategy interface.

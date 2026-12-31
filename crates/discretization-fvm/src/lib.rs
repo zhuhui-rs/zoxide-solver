@@ -5,5 +5,6 @@ mod discretization;
 
 pub use boundary::{BoundaryGroup, ColoredBoundaryGroup};
 pub use discretization::{
-    DiscreteProblem, DiscretizationCapabilities, DiscretizationError, FvmDiscretization,
+    DiscreteProblem, Discretization, DiscretizationCapabilities, DiscretizationError,
+    FvmDiscretization,
 };

@@ -246,6 +246,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "verification"
+version = "0.1.0"
+dependencies = [
+ "discretization-fvm",
+ "linalg",
+ "mesh-core",
+ "mesh-gen",
+ "pde-model",
+ "solver",
+]
+
+[[package]]
 name = "walking-skeleton"
 version = "0.1.0"
 dependencies = [

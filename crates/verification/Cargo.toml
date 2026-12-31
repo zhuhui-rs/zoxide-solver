@@ -1,0 +1,18 @@
+[package]
+name = "verification"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+pde-model.workspace = true
+mesh-core.workspace = true
+solver = { path = "../solver" }
+discretization-fvm = { path = "../discretization-fvm" }
+linalg = { path = "../linalg" }
+
+[dev-dependencies]
+mesh-gen.workspace = true

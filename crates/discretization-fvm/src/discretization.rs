@@ -62,9 +62,33 @@ impl fmt::Display for DiscretizationError {
 
 impl std::error::Error for DiscretizationError {}
 
+/// Common discretization contract for real implementations and test doubles.
+pub trait Discretization {
+    /// Discretization capabilities.
+    fn capabilities(&self) -> DiscretizationCapabilities;
+    /// Discretize a resolved problem into a steady linear system.
+    fn discretize(
+        &self,
+        resolved: &ResolvedProblem,
+    ) -> Result<DiscreteProblem, DiscretizationError>;
+}
+
 /// Finite-volume discretization for scalar steady Laplace problems.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FvmDiscretization;
+
+impl Discretization for FvmDiscretization {
+    fn capabilities(&self) -> DiscretizationCapabilities {
+        FvmDiscretization::capabilities(self)
+    }
+
+    fn discretize(
+        &self,
+        resolved: &ResolvedProblem,
+    ) -> Result<DiscreteProblem, DiscretizationError> {
+        FvmDiscretization::discretize(self, resolved)
+    }
+}
 
 impl FvmDiscretization {
     /// Capabilities of the MVP FVM discretization.

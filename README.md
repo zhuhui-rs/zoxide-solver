@@ -2,8 +2,8 @@
 
 Solver workspace for the zoxide CFD project (clean-room layered architecture).
 
-Current status: **S0–S4 implemented** (2026-12-30). The repo contains the full CPU
-vertical slice for the steady 3D Laplace MVP:
+Current status: **S0–S5 complete; Solver MVP frozen (2026-12-30)**. The repo
+contains the full CPU vertical slice for the steady 3D Laplace MVP:
 
 ```text
 pde-dsl::laplace3d() -> CaseConfig.toml + mesh.toml
@@ -13,8 +13,6 @@ pde-dsl::laplace3d() -> CaseConfig.toml + mesh.toml
   -> SolverContext + SteadyLinearSolve (Jacobi-PCG)
   -> residual report + legacy ASCII VTK output
 ```
-
-S5 final acceptance/freeze remains pending.
 
 ## Crates
 
@@ -28,10 +26,13 @@ S5 final acceptance/freeze remains pending.
 - `crates/linalg`: Block-CSR (BS=1) matrix storage, single-source LinAlg kernels, Jacobi-PCG.
 - `crates/fvm-kernels`: single-source FVM flux, boundary and matrix assembly kernels.
 - `crates/solver`: CaseConfig parser, mesh validators/geometry builder, region binding,
-  `SolverContext` and `SteadyLinearSolve`, model/config dump.
-- `crates/discretization-fvm`: capabilities, `PdeModel` lowering, `BoundaryGroup`/coloring,
-  `FvmDiscretization` -> `DiscreteProblem`.
+  `SolverContext`, `SteadyLinearSolve`, model/config dump.
+- `crates/discretization-fvm`: `Discretization` interface, capabilities, `PdeModel`
+  lowering, `BoundaryGroup`/coloring, `FvmDiscretization` -> `DiscreteProblem`.
 - `crates/walking-skeleton`: kernel DSL + `CpuBackend` axpy integration test.
+- `crates/verification`: S5 acceptance suite: U=1-x/L exactness, determinism,
+  model/case variants, `Discretization`/`SolutionStrategy` test doubles and
+  dependency-isolation checks.
 - `apps/zoxide-laplace`: end-to-end runner (library + CLI) and VTK writer.
 
 ## Run the end-to-end Laplace runner
@@ -46,9 +47,21 @@ runner prints iterations/residual history and writes the VTK path resolved from
 `[output] vtk`. VTK output uses cell centers as vertex cells with a cell-centered
 `U` scalar field.
 
-Current verification (2026-12-30): 145 tests passing; `cargo llvm-cov` workspace
-line coverage 99.77% (2648 lines, 6 missed), with every reported library/app
-crate meeting the 98% line-coverage target.
+## S5 acceptance evidence
+
+- Numerical: orthogonal hex meshes n=2 and n=4 reproduce `U = 1 - x/L` with max
+  error <= `1e-10`; PCG converges with relative residual <= `1e-12`; repeated solves
+  are bitwise deterministic; all solution/residual values are finite.
+- Layering: verification tests check `Discretization` and `SolutionStrategy` are
+  substitutable with test doubles, production crates have no normal dependency on
+  `mesh-gen`, `pde-model` has no layer dependencies, `kernel-front` knows no
+  FVM/Laplacian terms, `discretization-fvm` has no direct backend/codegen deps,
+  and `SteadyLinearSolve` does not reference PdeModel/DSL syntax.
+- Variants/errors: renamed scalar field, rescaled BC constants, explicit region names
+  and unsupported models are covered by tests; structured errors span all stages.
+- Full workspace: **152 tests passing**; `cargo llvm-cov` workspace line coverage
+  **99.77%** (2660 lines, 6 missed); every reported library/app crate meets the
+  98% line-coverage target.
 
 ## Kernel DSL note
 
