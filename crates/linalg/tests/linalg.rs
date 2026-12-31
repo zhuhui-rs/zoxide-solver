@@ -28,17 +28,17 @@ fn expect_pattern_error(
 #[test]
 fn builds_symmetric_block_csr_pattern_and_queries_slots() {
     let pattern = sample_pattern();
-    assert_eq!(pattern.n_rows, 3);
-    assert_eq!(pattern.row_offsets, vec![0, 2, 5, 7]);
-    assert_eq!(pattern.col_indices, vec![0, 1, 0, 1, 2, 1, 2]);
+    assert_eq!(pattern.n_rows(), 3);
+    assert_eq!(pattern.row_offsets(), &[0, 2, 5, 7]);
+    assert_eq!(pattern.col_indices(), &[0, 1, 0, 1, 2, 1, 2]);
     assert_eq!(pattern.nnz(), 7);
     assert_eq!(pattern.slot(1, 2), Some(4));
     assert_eq!(pattern.slot(2, 0), None);
 
     let with_self_edge =
         BlockCsrPattern::from_symmetric_edges(2, &[(0, 0), (0, 1)]).expect("valid pattern");
-    assert_eq!(with_self_edge.row_offsets, vec![0, 2, 4]);
-    assert_eq!(with_self_edge.col_indices, vec![0, 1, 0, 1]);
+    assert_eq!(with_self_edge.row_offsets(), &[0, 2, 4]);
+    assert_eq!(with_self_edge.col_indices(), &[0, 1, 0, 1]);
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn rejects_invalid_block_csr_patterns_and_edges() {
 fn block_csr_matrix_stores_updates_and_zeros_values() {
     let pattern = sample_pattern();
     let mut matrix = BlockCsrMatrix::from_pattern(pattern.clone());
-    assert_eq!(matrix.values.len(), 7);
+    assert_eq!(matrix.values().len(), 7);
     assert_eq!(matrix.get(1, 2), Some(0.0));
     assert_eq!(matrix.get(2, 0), None);
 
@@ -103,9 +103,9 @@ fn block_csr_spmv_matches_expected_product_and_validates_lengths() {
     let mut direct = [0.0; 3];
     csr_spmv(
         0..3,
-        &matrix.pattern.row_offsets,
-        &matrix.pattern.col_indices,
-        &matrix.values,
+        matrix.pattern().row_offsets(),
+        matrix.pattern().col_indices(),
+        matrix.values(),
         &x,
         &mut direct,
     );

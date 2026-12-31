@@ -1,4 +1,4 @@
-//! Flat solver context owning validated geometry, fields, matrix and workspace.
+//! Flat solver context owning validated geometry, fields and the linear system.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -16,34 +16,6 @@ pub struct Field {
     pub id: FieldId,
     pub name: String,
     pub values: Vec<f64>,
-}
-
-/// Explicit reusable solver scratch buffers.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Workspace {
-    pub residual: Vec<f64>,
-    pub preconditioned: Vec<f64>,
-    pub direction: Vec<f64>,
-    pub matrix_vector: Vec<f64>,
-    pub scratch: Vec<f64>,
-}
-
-impl Workspace {
-    /// Allocate zeroed workspace buffers sized for a cell count.
-    pub fn for_cells(n_cells: usize) -> Self {
-        Self {
-            residual: vec![0.0; n_cells],
-            preconditioned: vec![0.0; n_cells],
-            direction: vec![0.0; n_cells],
-            matrix_vector: vec![0.0; n_cells],
-            scratch: vec![0.0; n_cells],
-        }
-    }
-
-    /// Number of cells covered by the workspace buffers.
-    pub fn n_cells(&self) -> usize {
-        self.residual.len()
-    }
 }
 
 /// Structured error for SolverContext state installation.
@@ -73,7 +45,7 @@ impl fmt::Display for ContextError {
 
 impl std::error::Error for ContextError {}
 
-/// Flat owner of validated geometry, fields, linear system and workspace.
+/// Flat owner of validated geometry, fields and the linear system.
 #[derive(Debug)]
 pub struct SolverContext {
     pub geometry: ValidatedGeometry,
@@ -81,7 +53,6 @@ pub struct SolverContext {
     pub matrix: Option<BlockCsrMatrix>,
     pub rhs: Vec<f64>,
     pub solver_config: Option<SolverConfig>,
-    pub workspace: Workspace,
 }
 
 impl SolverContext {
@@ -94,7 +65,6 @@ impl SolverContext {
             matrix: None,
             rhs: vec![0.0; n_cells],
             solver_config: None,
-            workspace: Workspace::for_cells(n_cells),
         }
     }
 
@@ -134,10 +104,10 @@ impl SolverContext {
         rhs: Vec<f64>,
         solver_config: SolverConfig,
     ) -> Result<(), ContextError> {
-        if matrix.pattern.n_rows != self.n_cells() {
+        if matrix.pattern().n_rows() != self.n_cells() {
             return Err(ContextError::new(format!(
                 "matrix rows {} do not match n_cells {}",
-                matrix.pattern.n_rows,
+                matrix.pattern().n_rows(),
                 self.n_cells()
             )));
         }

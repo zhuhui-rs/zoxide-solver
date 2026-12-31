@@ -59,8 +59,8 @@ runner prints iterations/residual history and writes the VTK path resolved from
   and `SteadyLinearSolve` does not reference PdeModel/DSL syntax.
 - Variants/errors: renamed scalar field, rescaled BC constants, explicit region names
   and unsupported models are covered by tests; structured errors span all stages.
-- Full workspace: **152 tests passing**; `cargo llvm-cov` workspace line coverage
-  **99.77%** (2660 lines, 6 missed); every reported library/app crate meets the
+- Full workspace: **161 tests passing**; `cargo llvm-cov` workspace line coverage
+  **99.71%** (2746 lines, 8 missed); every reported library/app crate meets the
   98% line-coverage target.
 
 ## Kernel DSL note

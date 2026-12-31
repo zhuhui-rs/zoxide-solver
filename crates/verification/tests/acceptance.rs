@@ -298,7 +298,7 @@ fn discretization_interface_accepts_real_and_test_double_implementations() {
     let double_problem =
         run_discretization(&IdentityDiscretization, &resolved).expect("double discretization");
     assert_eq!(double_problem.n_cells, 8);
-    assert_eq!(double_problem.matrix.values, vec![1.0; 8]);
+    assert_eq!(double_problem.matrix.values(), &[1.0; 8]);
     assert_eq!(double_problem.rhs, vec![2.0; 8]);
     assert_ne!(real_problem.matrix, double_problem.matrix);
     let identity_solution = SteadyLinearSolve

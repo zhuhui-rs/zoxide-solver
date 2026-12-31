@@ -47,7 +47,7 @@ pub fn solve_pcg(
             "invalid PCG max_iterations: must be greater than 0",
         ));
     }
-    let n = matrix.pattern.n_rows;
+    let n = matrix.pattern().n_rows();
     if rhs.len() != n {
         return Err(LinAlgError::new(format!(
             "PCG rhs length {} does not match n_rows {n}",
@@ -65,12 +65,12 @@ pub fn solve_pcg(
 
     let mut diag_inv = vec![0.0; n];
     for (row, diag_inv_slot) in diag_inv.iter_mut().enumerate() {
-        let Some(slot) = matrix.pattern.slot(row, row) else {
+        let Some(slot) = matrix.pattern().slot(row, row) else {
             return Err(LinAlgError::new(format!(
                 "PCG requires a diagonal entry for row {row}"
             )));
         };
-        let diagonal = matrix.values[slot];
+        let diagonal = matrix.values()[slot];
         if !diagonal.is_finite() || diagonal <= 0.0 {
             return Err(LinAlgError::new(format!(
                 "PCG requires positive diagonal entries: row {row} has {diagonal}"

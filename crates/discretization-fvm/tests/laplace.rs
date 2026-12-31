@@ -114,8 +114,8 @@ fn capabilities_and_single_cell_laplacian_system_match_analytic_values() {
     assert_eq!(problem.n_cells, 1);
     assert_eq!(problem.field_id, FieldId::new(0));
     assert_eq!(problem.field_name, "U");
-    assert_eq!(problem.matrix.pattern.n_rows, 1);
-    assert_eq!(problem.matrix.values, vec![4.0]);
+    assert_eq!(problem.matrix.pattern().n_rows(), 1);
+    assert_eq!(problem.matrix.values(), &[4.0]);
     assert_eq!(problem.rhs, vec![2.0]);
     assert_eq!(problem.boundary_groups.len(), 2);
 
@@ -385,7 +385,7 @@ fn covers_model_lowering_variants_and_errors() {
     let problem = FvmDiscretization
         .discretize(&resolved)
         .expect("bare laplacian call must lower");
-    assert_eq!(problem.matrix.values, vec![4.0]);
+    assert_eq!(problem.matrix.values(), &[4.0]);
 
     let dimension_2 = PdeModel::new(
         "dim2",

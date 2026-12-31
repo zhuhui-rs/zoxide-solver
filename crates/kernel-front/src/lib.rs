@@ -142,7 +142,8 @@ pub fn expand_kernel_tokens(item: TokenStream) -> Result<TokenStream, KernelErro
         mutable: false,
     }];
     validate_block(&for_loop.body, &params, &mut locals)?;
-    let body = emit_block(&for_loop.body, &params);
+    let mut emit_locals = Vec::new();
+    let body = emit_block(&for_loop.body, &params, &mut emit_locals);
     Ok(generate_cpu_function(
         &item.sig.ident,
         &params,
@@ -199,7 +200,7 @@ fn validate_signature(signature: &Signature) -> Result<(), KernelError> {
 }
 
 fn parse_params(signature: &Signature) -> Result<Vec<Param>, KernelError> {
-    let mut params = Vec::new();
+    let mut params: Vec<Param> = Vec::new();
     for argument in &signature.inputs {
         let typed = match argument {
             FnArg::Typed(typed) => typed,
@@ -211,10 +212,31 @@ fn parse_params(signature: &Signature) -> Result<Vec<Param>, KernelError> {
             }
         };
         let ident = param_ident(typed)?;
+        if is_reserved_domain_name(&ident) {
+            return Err(KernelError::new(
+                ident.span(),
+                format!(
+                    "reserved kernel parameter name '{ident}': the domain range argument is named cells, internal_faces, or boundary_faces"
+                ),
+            ));
+        }
+        if params.iter().any(|param| param.ident == ident) {
+            return Err(KernelError::new(
+                ident.span(),
+                format!("duplicate kernel parameter name '{ident}'"),
+            ));
+        }
         let kind = classify_param_type(&typed.ty)?;
         params.push(Param { ident, kind });
     }
     Ok(params)
+}
+
+fn is_reserved_domain_name(ident: &Ident) -> bool {
+    matches!(
+        ident.to_string().as_str(),
+        "cells" | "internal_faces" | "boundary_faces"
+    )
 }
 
 fn param_ident(typed: &PatType) -> Result<Ident, KernelError> {
@@ -560,7 +582,14 @@ fn validate_compound_assignment(
     match &*assignment.left {
         Expr::Path(_) => {
             let ident = simple_ident(&assignment.left, "assignment target")?;
-            if let Some(param) = find_param(params, ident) {
+            if let Some(mutable) = local_mutability(locals, ident) {
+                if !mutable {
+                    return Err(KernelError::new(
+                        ident.span(),
+                        format!("cannot assign to immutable local '{ident}'"),
+                    ));
+                }
+            } else if let Some(param) = find_param(params, ident) {
                 if param.kind != ParamKind::ReduceF64Sum {
                     return Err(param_assignment_error(param, ident));
                 }
@@ -568,13 +597,6 @@ fn validate_compound_assignment(
                     return Err(KernelError::new(
                         ident.span(),
                         format!("reduction parameter '{ident}' only supports +="),
-                    ));
-                }
-            } else if let Some(mutable) = local_mutability(locals, ident) {
-                if !mutable {
-                    return Err(KernelError::new(
-                        ident.span(),
-                        format!("cannot assign to immutable local '{ident}'"),
                     ));
                 }
             } else {
@@ -906,27 +928,49 @@ fn find_param<'a>(params: &'a [Param], ident: &Ident) -> Option<&'a Param> {
     params.iter().find(|param| param.ident == *ident)
 }
 
-fn is_reduction_target(expr: &Expr, params: &[Param]) -> bool {
+fn is_reduction_target(expr: &Expr, params: &[Param], locals: &[String]) -> bool {
     match expr {
         Expr::Path(path) if path.qself.is_none() => path.path.get_ident().is_some_and(|ident| {
-            find_param(params, ident).is_some_and(|param| param.kind == ParamKind::ReduceF64Sum)
+            !locals.iter().any(|name| name == &ident.to_string())
+                && find_param(params, ident)
+                    .is_some_and(|param| param.kind == ParamKind::ReduceF64Sum)
         }),
         _ => false,
     }
 }
 
-fn emit_block(block: &Block, params: &[Param]) -> TokenStream {
+fn binding_name(pat: &Pat) -> String {
+    match pat {
+        Pat::Ident(pattern) if pattern.by_ref.is_none() && pattern.subpat.is_none() => {
+            pattern.ident.to_string()
+        }
+        _ => unreachable!("validated binding pattern is a simple identifier"),
+    }
+}
+
+fn local_binding_name(local: &Local) -> String {
+    match &local.pat {
+        Pat::Type(typed) => binding_name(&typed.pat),
+        _ => unreachable!("validated local has an explicit type"),
+    }
+}
+
+fn emit_block(block: &Block, params: &[Param], locals: &mut Vec<String>) -> TokenStream {
+    let scope_len = locals.len();
     let statements: Vec<TokenStream> = block
         .stmts
         .iter()
-        .map(|statement| emit_stmt(statement, params))
+        .map(|statement| emit_stmt(statement, params, locals))
         .collect();
+    locals.truncate(scope_len);
     quote!(#(#statements)*)
 }
 
-fn emit_stmt(statement: &Stmt, params: &[Param]) -> TokenStream {
+fn emit_stmt(statement: &Stmt, params: &[Param], locals: &mut Vec<String>) -> TokenStream {
     match statement {
-        Stmt::Expr(Expr::Binary(binary), _) if is_reduction_target(&binary.left, params) => {
+        Stmt::Expr(Expr::Binary(binary), _)
+            if is_reduction_target(&binary.left, params, locals) =>
+        {
             let ident = simple_ident(&binary.left, "reduction target")
                 .expect("validated reduction target is an identifier");
             let operator = &binary.op;
@@ -941,8 +985,14 @@ fn emit_stmt(statement: &Stmt, params: &[Param]) -> TokenStream {
             let start = range.start.as_deref().expect("validated range start");
             let end = range.end.as_deref().expect("validated range end");
             let pattern = &for_loop.pat;
-            let body = emit_block(&for_loop.body, params);
+            locals.push(binding_name(pattern));
+            let body = emit_block(&for_loop.body, params, locals);
+            locals.pop();
             quote!(for #pattern in #start..#end { #body })
+        }
+        statement @ Stmt::Local(local) => {
+            locals.push(local_binding_name(local));
+            quote!(#statement)
         }
         other => quote!(#other),
     }

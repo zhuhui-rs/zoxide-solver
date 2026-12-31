@@ -80,22 +80,40 @@ impl Parse for RawModel {
             let key: Ident = input.parse()?;
             match key.to_string().as_str() {
                 "name" => {
+                    if raw.name.is_some() {
+                        return Err(syn::Error::new(key.span(), "duplicate section `name`"));
+                    }
                     input.parse::<Token![=]>()?;
                     raw.name = Some(input.parse()?);
                     input.parse::<Token![;]>()?;
                 }
                 "dimension" => {
+                    if raw.dimension.is_some() {
+                        return Err(syn::Error::new(key.span(), "duplicate section `dimension`"));
+                    }
                     input.parse::<Token![=]>()?;
                     raw.dimension = Some(input.parse()?);
                     input.parse::<Token![;]>()?;
                 }
                 "fields" => {
+                    if raw.fields.is_some() {
+                        return Err(syn::Error::new(key.span(), "duplicate section `fields`"));
+                    }
                     raw.fields = Some(parse_fields(input)?);
                 }
                 "parameters" => {
+                    if raw.parameters.is_some() {
+                        return Err(syn::Error::new(
+                            key.span(),
+                            "duplicate section `parameters`",
+                        ));
+                    }
                     raw.parameters = Some(parse_parameters(input)?);
                 }
                 "equation" => {
+                    if raw.equation.is_some() {
+                        return Err(syn::Error::new(key.span(), "duplicate section `equation`"));
+                    }
                     let content;
                     braced!(content in input);
                     raw.equation = Some(content.parse()?);
@@ -116,7 +134,7 @@ impl Parse for RawModel {
 fn parse_fields(input: ParseStream<'_>) -> syn::Result<Vec<FieldDecl>> {
     let content;
     braced!(content in input);
-    let mut fields = Vec::new();
+    let mut fields: Vec<FieldDecl> = Vec::new();
 
     while !content.is_empty() {
         let name: Ident = content.parse()?;
@@ -128,10 +146,17 @@ fn parse_fields(input: ParseStream<'_>) -> syn::Result<Vec<FieldDecl>> {
                 format!("unsupported field type `{ty}`: only Scalar fields are supported"),
             ));
         }
+        let name_text = name.to_string();
+        if fields.iter().any(|field| field.name == name_text) {
+            return Err(syn::Error::new(
+                name.span(),
+                format!("duplicate field `{name_text}`"),
+            ));
+        }
         let id = FieldId::new(fields.len() as u32);
         fields.push(FieldDecl {
             id,
-            name: name.to_string(),
+            name: name_text,
             kind: FieldKind::Scalar,
         });
         if !content.is_empty() {
@@ -145,7 +170,7 @@ fn parse_fields(input: ParseStream<'_>) -> syn::Result<Vec<FieldDecl>> {
 fn parse_parameters(input: ParseStream<'_>) -> syn::Result<Vec<ParameterDecl>> {
     let content;
     braced!(content in input);
-    let mut parameters = Vec::new();
+    let mut parameters: Vec<ParameterDecl> = Vec::new();
 
     while !content.is_empty() {
         let name: Ident = content.parse()?;
@@ -157,10 +182,20 @@ fn parse_parameters(input: ParseStream<'_>) -> syn::Result<Vec<ParameterDecl>> {
                 format!("unsupported parameter type `{ty}`: only f64 parameters are supported"),
             ));
         }
+        let name_text = name.to_string();
+        if parameters
+            .iter()
+            .any(|parameter| parameter.name == name_text)
+        {
+            return Err(syn::Error::new(
+                name.span(),
+                format!("duplicate parameter `{name_text}`"),
+            ));
+        }
         let id = ParamId::new(parameters.len() as u32);
         parameters.push(ParameterDecl {
             id,
-            name: name.to_string(),
+            name: name_text,
             ty: ScalarType::F64,
         });
         if !content.is_empty() {

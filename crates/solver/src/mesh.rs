@@ -243,6 +243,11 @@ fn validate_boundary_patches(
     n_internal: usize,
     n_faces: usize,
 ) -> Result<(), MeshValidationError> {
+    if n_internal == n_faces {
+        return Err(MeshValidationError::new(
+            "mesh has no boundary faces: at least one boundary patch is required",
+        ));
+    }
     let mut cursor = n_internal;
     let mut names: HashSet<&str> = HashSet::new();
     for patch in &mesh.boundaries {

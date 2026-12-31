@@ -33,12 +33,27 @@ impl std::error::Error for LinAlgError {}
 /// Fixed CSR sparsity pattern for scalar BS=1 blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockCsrPattern {
-    pub n_rows: usize,
-    pub row_offsets: Vec<usize>,
-    pub col_indices: Vec<usize>,
+    n_rows: usize,
+    row_offsets: Vec<usize>,
+    col_indices: Vec<usize>,
 }
 
 impl BlockCsrPattern {
+    /// Number of matrix rows.
+    pub fn n_rows(&self) -> usize {
+        self.n_rows
+    }
+
+    /// Row offsets into the column index array.
+    pub fn row_offsets(&self) -> &[usize] {
+        &self.row_offsets
+    }
+
+    /// Column indices for every stored entry.
+    pub fn col_indices(&self) -> &[usize] {
+        &self.col_indices
+    }
+
     /// Validate and construct a CSR pattern.
     pub fn new(
         n_rows: usize,
@@ -142,11 +157,21 @@ impl BlockCsrPattern {
 /// Block-CSR matrix with BS=1 scalar values stored alongside a fixed pattern.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockCsrMatrix {
-    pub pattern: BlockCsrPattern,
-    pub values: Vec<f64>,
+    pattern: BlockCsrPattern,
+    values: Vec<f64>,
 }
 
 impl BlockCsrMatrix {
+    /// Fixed sparsity pattern of the matrix.
+    pub fn pattern(&self) -> &BlockCsrPattern {
+        &self.pattern
+    }
+
+    /// Stored scalar values in pattern order.
+    pub fn values(&self) -> &[f64] {
+        &self.values
+    }
+
     /// Create a zero-valued matrix with the given fixed pattern.
     pub fn from_pattern(pattern: BlockCsrPattern) -> Self {
         let nnz = pattern.nnz();

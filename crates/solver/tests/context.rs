@@ -4,7 +4,7 @@ use linalg::{BlockCsrMatrix, BlockCsrPattern};
 use mesh_gen::{generate_hex_box, HexParams};
 use pde_model::FieldId;
 use solver::case_config::{SolverConfig, SolverMethod};
-use solver::context::{ContextError, Field, SolverContext, Workspace};
+use solver::context::{ContextError, Field, SolverContext};
 use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
 
 fn cube_geometry(n: u32) -> ValidatedGeometry {
@@ -27,16 +27,10 @@ fn single_cell_matrix() -> BlockCsrMatrix {
 }
 
 #[test]
-fn context_owns_fields_matrix_workspace_and_solves_steady_system() {
+fn context_owns_fields_and_matrix_and_solves_steady_system() {
     let geometry = cube_geometry(1);
     let mut context = SolverContext::new(geometry);
     assert_eq!(context.n_cells(), 1);
-    assert_eq!(context.workspace.n_cells(), 1);
-    assert_eq!(context.workspace.residual.len(), 1);
-    assert_eq!(context.workspace.preconditioned.len(), 1);
-    assert_eq!(context.workspace.direction.len(), 1);
-    assert_eq!(context.workspace.matrix_vector.len(), 1);
-    assert_eq!(context.workspace.scratch.len(), 1);
     assert!(context.field(FieldId::new(0)).is_none());
 
     let field = Field {
@@ -126,11 +120,6 @@ fn context_reports_missing_linear_system_or_solver_config() {
 fn context_types_expose_expected_traits_and_error_api() {
     fn assert_std_error<T: std::error::Error>() {}
     assert_std_error::<ContextError>();
-
-    let workspace = Workspace::for_cells(2);
-    assert_eq!(workspace.n_cells(), 2);
-    let cloned = workspace.clone();
-    assert_eq!(cloned, workspace);
 
     let fields: BTreeMap<FieldId, Field> = BTreeMap::new();
     assert!(fields.is_empty());
