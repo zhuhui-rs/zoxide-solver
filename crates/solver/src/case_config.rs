@@ -135,6 +135,12 @@ impl CaseConfig {
         let mut output = String::new();
         output.push_str(&format!("schema_version = {}\n", self.schema_version));
         output.push_str(&format!("mesh.path = {}\n", self.mesh.path.display()));
+        if let Some(flow) = &self.flow {
+            output.push_str(&format!(
+                "flow.velocity = [{:?}, {:?}, {:?}]\n",
+                flow.velocity[0], flow.velocity[1], flow.velocity[2]
+            ));
+        }
         output.push_str("boundaries:\n");
         for (name, boundary) in &self.boundaries {
             output.push_str(&format!(

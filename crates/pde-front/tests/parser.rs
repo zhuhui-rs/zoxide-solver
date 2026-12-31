@@ -452,3 +452,22 @@ fn rejects_div_with_wrong_argument_kinds() {
     expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T, Ux)"), "vector");
     expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T, V)"), "undeclared");
 }
+
+#[test]
+fn rejects_trailing_tokens_inside_parentheses() {
+    let err = parse_pde_str(
+        r#"
+name = "m";
+dimension = 3;
+fields { U: Scalar, }
+parameters { }
+equation { laplacian(U) = (0 1); }
+"#,
+    )
+    .expect_err("trailing tokens inside parentheses must fail");
+    assert!(
+        err.message().to_ascii_lowercase().contains("trailing"),
+        "message: {}",
+        err.message()
+    );
+}

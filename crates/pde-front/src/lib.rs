@@ -363,7 +363,14 @@ fn parse_factor(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Resu
     if input.peek(syn::token::Paren) {
         let content;
         parenthesized!(content in input);
-        return parse_expr(&content, context);
+        let expr = parse_expr(&content, context)?;
+        if !content.is_empty() {
+            return Err(syn::Error::new(
+                content.span(),
+                "unsupported equation expression: unexpected trailing tokens after parenthesized expression",
+            ));
+        }
+        return Ok(expr);
     }
     if input.peek(Ident) && input.peek2(syn::token::Paren) {
         return parse_operator_call(input, context);
