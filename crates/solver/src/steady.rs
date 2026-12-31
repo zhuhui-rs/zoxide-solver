@@ -1,8 +1,8 @@
 //! Steady linear solve strategy layered above DiscreteProblem-like inputs.
 
-use linalg::{solve_pcg, BlockCsrMatrix, PcgOptions};
+use linalg::{solve_bicgstab, solve_pcg, BicgstabOptions, BlockCsrMatrix, PcgOptions};
 
-use crate::case_config::SolverConfig;
+use crate::case_config::{SolverConfig, SolverMethod};
 
 /// Minimal problem view required by the steady linear solver.
 pub trait SteadyLinearProblem {
@@ -77,16 +77,36 @@ impl SteadyLinearSolve {
         rhs: &[f64],
         solver_config: &SolverConfig,
     ) -> Result<SteadySolution, SolveError> {
-        let options = PcgOptions::new(solver_config.tolerance, solver_config.max_iterations);
-        let pcg = solve_pcg(matrix, rhs, None, options).map_err(|error| {
-            SolveError::new(format!("linear solve failed: {}", error.message()))
-        })?;
-        Ok(SteadySolution {
-            values: pcg.solution,
-            iterations: pcg.iterations,
-            residual_norm: pcg.residual_norm,
-            residual_history: pcg.residual_history,
-            converged: pcg.converged,
-        })
+        let solved = match solver_config.method {
+            SolverMethod::Pcg => {
+                let options =
+                    PcgOptions::new(solver_config.tolerance, solver_config.max_iterations);
+                let pcg = solve_pcg(matrix, rhs, None, options).map_err(|error| {
+                    SolveError::new(format!("linear solve failed: {}", error.message()))
+                })?;
+                SteadySolution {
+                    values: pcg.solution,
+                    iterations: pcg.iterations,
+                    residual_norm: pcg.residual_norm,
+                    residual_history: pcg.residual_history,
+                    converged: pcg.converged,
+                }
+            }
+            SolverMethod::Bicgstab => {
+                let options =
+                    BicgstabOptions::new(solver_config.tolerance, solver_config.max_iterations);
+                let bicgstab = solve_bicgstab(matrix, rhs, None, options).map_err(|error| {
+                    SolveError::new(format!("linear solve failed: {}", error.message()))
+                })?;
+                SteadySolution {
+                    values: bicgstab.solution,
+                    iterations: bicgstab.iterations,
+                    residual_norm: bicgstab.residual_norm,
+                    residual_history: bicgstab.residual_history,
+                    converged: bicgstab.converged,
+                }
+            }
+        };
+        Ok(solved)
     }
 }

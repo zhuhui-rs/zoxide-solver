@@ -56,6 +56,7 @@ pub struct SolverConfig {
 #[serde(rename_all = "lowercase")]
 pub enum SolverMethod {
     Pcg,
+    Bicgstab,
 }
 
 /// Output configuration.
@@ -158,6 +159,7 @@ fn boundary_kind_name(kind: BoundaryKind) -> &'static str {
 fn solver_method_name(method: SolverMethod) -> &'static str {
     match method {
         SolverMethod::Pcg => "pcg",
+        SolverMethod::Bicgstab => "bicgstab",
     }
 }
 

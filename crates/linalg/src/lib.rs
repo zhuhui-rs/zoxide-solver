@@ -1,9 +1,11 @@
 //! Block-CSR (BS=1) matrix storage and LinAlg kernels for zoxide.
 
+mod bicgstab;
 mod block_csr;
 mod kernels;
 mod pcg;
 
+pub use bicgstab::{solve_bicgstab, BicgstabOptions, BicgstabSolution};
 pub use block_csr::{BlockCsrMatrix, BlockCsrPattern, LinAlgError};
 pub use kernels::{axpy, copy, csr_spmv, dot, jacobi_apply, norm_sq, scale};
 pub use pcg::{solve_pcg, PcgOptions, PcgSolution};

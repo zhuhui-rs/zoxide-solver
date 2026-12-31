@@ -53,7 +53,8 @@ crates never depend on `mesh-gen`.
 - `crates/kernel-front`: kernel DSL parser/validator and CPU `quote` codegen
   (no heavy IR, no JIT, no interpreter).
 - `crates/backend`: `Backend` trait, `CpuBackend`, `CommBackend`/`SerialComm`.
-- `crates/linalg`: Block-CSR (BS=1) storage, single-source LinAlg kernels, Jacobi-PCG.
+- `crates/linalg`: Block-CSR (BS=1) storage, single-source LinAlg kernels,
+  Jacobi-PCG and Jacobi-BiCGStab.
 - `crates/fvm-kernels`: single-source FVM flux, boundary and matrix assembly kernels.
 - `crates/solver`: CaseConfig parser and config dump, mesh topology/geometry
   validators, region binding, `SolverContext`, `SteadyLinearSolve`.

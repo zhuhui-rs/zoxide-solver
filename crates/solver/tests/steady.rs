@@ -68,6 +68,26 @@ fn steady_linear_solve_forwards_solver_config_and_not_converged_flag() {
 }
 
 #[test]
+fn steady_linear_solve_dispatches_to_bicgstab() {
+    let problem = MockProblem {
+        matrix: spd_matrix(),
+        rhs: vec![2.0, 4.0, 10.0],
+        solver: SolverConfig {
+            method: SolverMethod::Bicgstab,
+            tolerance: 1e-12,
+            max_iterations: 100,
+        },
+    };
+    let result = SteadyLinearSolve
+        .solve(&problem)
+        .expect("BiCGStab must solve SPD problem");
+    assert!(result.converged);
+    for (index, expected) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        assert!((result.values[index] - expected).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn steady_linear_solve_wraps_pcg_errors() {
     let problem = MockProblem {
         matrix: spd_matrix(),
