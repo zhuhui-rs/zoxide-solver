@@ -119,6 +119,48 @@ struct RawOutputConfig {
     vtk: PathBuf,
 }
 
+impl CaseConfig {
+    /// Render a deterministic human-readable dump of the resolved configuration.
+    pub fn dump(&self) -> String {
+        let mut output = String::new();
+        output.push_str(&format!("schema_version = {}\n", self.schema_version));
+        output.push_str(&format!("mesh.path = {}\n", self.mesh.path.display()));
+        output.push_str("boundaries:\n");
+        for (name, boundary) in &self.boundaries {
+            output.push_str(&format!(
+                "  {name}: field={} kind={} value={:?}\n",
+                boundary.field,
+                boundary_kind_name(boundary.kind),
+                boundary.value
+            ));
+        }
+        output.push_str(&format!(
+            "solver.method = {}\n",
+            solver_method_name(self.solver.method)
+        ));
+        output.push_str(&format!("solver.tolerance = {:?}\n", self.solver.tolerance));
+        output.push_str(&format!(
+            "solver.max_iterations = {}\n",
+            self.solver.max_iterations
+        ));
+        output.push_str(&format!("output.vtk = {}\n", self.output.vtk.display()));
+        output
+    }
+}
+
+fn boundary_kind_name(kind: BoundaryKind) -> &'static str {
+    match kind {
+        BoundaryKind::Dirichlet => "dirichlet",
+        BoundaryKind::Neumann => "neumann",
+    }
+}
+
+fn solver_method_name(method: SolverMethod) -> &'static str {
+    match method {
+        SolverMethod::Pcg => "pcg",
+    }
+}
+
 /// Parse CaseConfig from TOML text; relative paths are resolved against `base_dir`.
 pub fn parse_case_config_str(
     input: &str,

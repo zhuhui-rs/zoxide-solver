@@ -8,6 +8,8 @@ pub mod expr;
 pub mod ids;
 pub mod model;
 
+mod dump;
+
 pub use expr::{BinaryOp, Equation, OperatorId, PdeExpr, UnaryOp};
 pub use ids::{FieldId, ParamId};
 pub use model::{
