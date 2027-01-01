@@ -12,6 +12,7 @@ name = "zoxide-laplace"
 path = "src/main.rs"
 
 [dependencies]
+pde-model.workspace = true
 pde-dsl = { path = "../../crates/pde-dsl" }
 solver = { path = "../../crates/solver" }
 discretization-fvm = { path = "../../crates/discretization-fvm" }

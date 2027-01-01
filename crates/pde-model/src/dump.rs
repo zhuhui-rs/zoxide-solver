@@ -2,6 +2,7 @@
 
 use crate::{
     BinaryOp, FieldId, FieldKind, OperatorId, ParamId, PdeExpr, PdeModel, ScalarType, UnaryOp,
+    VectorId,
 };
 
 impl PdeModel {
@@ -21,6 +22,25 @@ impl PdeModel {
                     FieldKind::Scalar => "Scalar",
                 };
                 output.push_str(&format!("  #{} {}: {}\n", field.id.0, field.name, kind));
+            }
+        }
+
+        output.push_str("vectors:\n");
+        if self.vectors.is_empty() {
+            output.push_str("  (none)\n");
+        } else {
+            for vector in &self.vectors {
+                let components: Vec<String> = vector
+                    .components
+                    .iter()
+                    .map(|component| field_label(self, *component))
+                    .collect();
+                output.push_str(&format!(
+                    "  #{} {} = ({})\n",
+                    vector.id.0,
+                    vector.name,
+                    components.join(", ")
+                ));
             }
         }
 
@@ -61,6 +81,7 @@ fn format_expr(model: &PdeModel, expr: &PdeExpr) -> String {
         PdeExpr::Const(value) => format!("{value:?}"),
         PdeExpr::FieldRef(id) => field_label(model, *id),
         PdeExpr::ParamRef(id) => param_label(model, *id),
+        PdeExpr::VectorRef(id) => vector_label(model, *id),
         PdeExpr::Unary(operator, operand) => {
             format!("{}{}", unary_symbol(*operator), format_expr(model, operand))
         }
@@ -100,6 +121,16 @@ fn param_label(model: &PdeModel, id: ParamId) -> String {
     format!("{name}#{}", id.0)
 }
 
+fn vector_label(model: &PdeModel, id: VectorId) -> String {
+    let name = model
+        .vectors
+        .iter()
+        .find(|vector| vector.id == id)
+        .map(|vector| vector.name.as_str())
+        .unwrap_or("<undeclared>");
+    format!("{name}#{}", id.0)
+}
+
 fn unary_symbol(operator: UnaryOp) -> &'static str {
     match operator {
         UnaryOp::Neg => "-",
@@ -118,5 +149,6 @@ fn binary_symbol(operator: BinaryOp) -> &'static str {
 fn call_name(operator: OperatorId) -> &'static str {
     match operator {
         OperatorId::Laplacian => "laplacian",
+        OperatorId::Div => "div",
     }
 }

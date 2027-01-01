@@ -12,6 +12,7 @@ fn sample_model() -> PdeModel {
             name: "U".to_owned(),
             kind: FieldKind::Scalar,
         }],
+        vec![],
         vec![ParameterDecl {
             id: ParamId::new(0),
             name: "c".to_owned(),
@@ -30,7 +31,7 @@ fn sample_model() -> PdeModel {
 
 #[test]
 fn schema_version_constant_is_one() {
-    assert_eq!(PDE_MODEL_SCHEMA_VERSION, 1);
+    assert_eq!(PDE_MODEL_SCHEMA_VERSION, 2);
 }
 
 #[test]
@@ -84,10 +85,10 @@ fn pde_model_constructor_fills_schema_version_and_preserves_parts() {
 
 #[test]
 fn constructors_accept_owned_and_borrowed_names() {
-    let from_str = PdeModel::new("a", 3, vec![], vec![], vec![]);
-    let from_string = PdeModel::new(String::from("a"), 3, vec![], vec![], vec![]);
+    let from_str = PdeModel::new("a", 3, vec![], vec![], vec![], vec![]);
+    let from_string = PdeModel::new(String::from("a"), 3, vec![], vec![], vec![], vec![]);
     assert_eq!(from_str, from_string);
-    assert_eq!(from_str.schema_version, 1);
+    assert_eq!(from_str.schema_version, 2);
 }
 
 #[test]
@@ -188,6 +189,7 @@ fn model_is_unvalidated_plain_data() {
     let raw = PdeModel::new(
         "raw",
         2,
+        vec![],
         vec![],
         vec![ParameterDecl {
             id: ParamId::new(99),

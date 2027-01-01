@@ -18,6 +18,7 @@ fn laplace_model() -> PdeModel {
         }],
         vec![],
         vec![],
+        vec![],
     )
 }
 
@@ -230,6 +231,7 @@ fn resolves_field_ids_by_name() {
                 kind: FieldKind::Scalar,
             },
         ],
+        vec![],
         vec![],
         vec![],
     );

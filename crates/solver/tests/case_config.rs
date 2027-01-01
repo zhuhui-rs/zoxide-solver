@@ -283,3 +283,30 @@ fn error_exposes_message_display_and_std_error() {
     fn assert_std_error<T: std::error::Error>() {}
     assert_std_error::<CaseConfigError>();
 }
+
+#[test]
+fn parses_optional_flow_velocity_section() {
+    let with_flow = VALID.replace("[solver]", "[flow]\nvelocity = [1.0, 0.5, 0.0]\n\n[solver]");
+    let config = parse_case_config_str(&with_flow, Path::new("case")).expect("flow must parse");
+    assert_eq!(
+        config.flow,
+        Some(solver::case_config::FlowConfig {
+            velocity: [1.0, 0.5, 0.0],
+        })
+    );
+
+    let without_flow = parse_case_config_str(VALID, Path::new("case")).expect("no flow parses");
+    assert_eq!(without_flow.flow, None);
+}
+
+#[test]
+fn rejects_non_finite_flow_velocity() {
+    let input = VALID.replace("[solver]", "[flow]\nvelocity = [1.0, 0.0, nan]\n\n[solver]");
+    expect_rejected(&input, "velocity");
+}
+
+#[test]
+fn rejects_flow_with_wrong_arity() {
+    let input = VALID.replace("[solver]", "[flow]\nvelocity = [1.0, 0.0]\n\n[solver]");
+    expect_rejected(&input, "velocity");
+}

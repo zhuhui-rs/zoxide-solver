@@ -33,6 +33,7 @@ fn laplace_model_with_field(field_name: &str) -> PdeModel {
             kind: FieldKind::Scalar,
         }],
         vec![],
+        vec![],
         vec![Equation::new(residual)],
     )
 }
@@ -226,6 +227,7 @@ fn unsupported_model_returns_structured_discretization_error() {
             kind: FieldKind::Scalar,
         }],
         vec![],
+        vec![],
         vec![Equation::new(PdeExpr::Binary(
             BinaryOp::Add,
             Box::new(PdeExpr::Call(
@@ -253,6 +255,7 @@ impl Discretization for IdentityDiscretization {
         DiscretizationCapabilities {
             scalar: true,
             laplacian: false,
+            convection: false,
             dirichlet: false,
             neumann: false,
             steady: true,
@@ -389,6 +392,7 @@ fn production_crates_never_depend_on_mesh_gen_in_normal_dependencies() {
         "crates/discretization-fvm",
         "crates/walking-skeleton",
         "apps/zoxide-laplace",
+        "apps/zoxide-advection",
     ];
     for crate_dir in production_crates {
         let manifest = read_workspace_file(&format!("{crate_dir}/Cargo.toml"));

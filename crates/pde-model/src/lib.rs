@@ -11,7 +11,7 @@ pub mod model;
 mod dump;
 
 pub use expr::{BinaryOp, Equation, OperatorId, PdeExpr, UnaryOp};
-pub use ids::{FieldId, ParamId};
+pub use ids::{FieldId, ParamId, VectorId};
 pub use model::{
-    FieldDecl, FieldKind, ParameterDecl, PdeModel, ScalarType, PDE_MODEL_SCHEMA_VERSION,
+    FieldDecl, FieldKind, ParameterDecl, PdeModel, ScalarType, VectorDecl, PDE_MODEL_SCHEMA_VERSION,
 };
