@@ -177,3 +177,31 @@ fn assemble_convection_neumann_boundary_faces<S: Interp>(
         values[diag_slot[o]] += total;
     }
 }
+
+#[kernel]
+fn wls_gradient(
+    row_offsets: &IndexArray,
+    col_indices: &IndexArray,
+    coeff_x: &Matrix<f64>,
+    coeff_y: &Matrix<f64>,
+    coeff_z: &Matrix<f64>,
+    phi: &CellField<f64>,
+    grad_x: &mut CellField<f64>,
+    grad_y: &mut CellField<f64>,
+    grad_z: &mut CellField<f64>,
+) {
+    for c in cells() {
+        let mut gx: f64 = 0.0;
+        let mut gy: f64 = 0.0;
+        let mut gz: f64 = 0.0;
+        for k in row_offsets[c]..row_offsets[c + 1] {
+            let d: f64 = phi[col_indices[k]] - phi[c];
+            gx += coeff_x[k] * d;
+            gy += coeff_y[k] * d;
+            gz += coeff_z[k] * d;
+        }
+        grad_x[c] = gx;
+        grad_y[c] = gy;
+        grad_z[c] = gz;
+    }
+}

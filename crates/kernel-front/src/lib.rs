@@ -657,7 +657,10 @@ fn unsupported_statement_expr(expr: &Expr) -> KernelError {
 }
 
 fn is_arithmetic_binary_op(op: &BinOp) -> bool {
-    matches!(op, BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_))
+    matches!(
+        op,
+        BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_)
+    )
 }
 
 enum AssignmentPathTarget<'a> {
