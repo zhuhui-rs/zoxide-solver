@@ -1,4 +1,4 @@
-use mesh_core::{MeshData, NodeCoords};
+use mesh_core::MeshData;
 use solver::mesh::MeshTopologyValidator;
 
 #[test]
@@ -11,11 +11,7 @@ fn rejects_mesh_without_boundary_faces() {
         face_offsets.push(face_nodes.len() as u32);
     }
     let mesh = MeshData {
-        nodes: NodeCoords {
-            x: vec![0.0, 1.0, 0.0, 0.0],
-            y: vec![0.0, 0.0, 1.0, 0.0],
-            z: vec![0.0, 0.0, 0.0, 1.0],
-        },
+        nodes: test_support::tetra_nodes(),
         face_offsets,
         face_nodes,
         owner: vec![0; 4],
@@ -24,9 +20,5 @@ fn rejects_mesh_without_boundary_faces() {
     };
     let err = MeshTopologyValidator::validate(mesh)
         .expect_err("mesh without boundary faces must be rejected");
-    assert!(
-        err.message().to_ascii_lowercase().contains("boundary"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "boundary");
 }

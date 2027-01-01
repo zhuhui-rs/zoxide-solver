@@ -1,0 +1,12 @@
+[package]
+name = "error-macros"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proc-macro2.workspace = true
+syn.workspace = true

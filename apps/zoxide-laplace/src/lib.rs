@@ -1,6 +1,5 @@
 //! End-to-end zoxide Laplace runner library.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 
 use discretization_fvm::FvmDiscretization;
@@ -24,32 +23,12 @@ pub struct RunReport {
     pub vtk_path: PathBuf,
 }
 
-/// Structured end-to-end runner error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaplacianRunError {
-    message: String,
+error_macros::define_message_error! {
+    /// Structured end-to-end runner error.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct LaplacianRunError;
+    fn new;
 }
-
-impl LaplacianRunError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for LaplacianRunError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for LaplacianRunError {}
 
 /// Run the full laplace3d pipeline: case config -> mesh -> validation -> binding -> FVM -> PCG -> VTK.
 pub fn run_laplace_case(case_path: impl AsRef<Path>) -> Result<RunReport, LaplacianRunError> {

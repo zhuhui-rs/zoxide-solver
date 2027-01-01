@@ -29,21 +29,13 @@ fn build(mesh: MeshData) -> ValidatedGeometry {
 
 fn expect_topology_error(mesh: MeshData, needle: &str) -> MeshValidationError {
     let err = MeshTopologyValidator::validate(mesh).expect_err("topology must be rejected");
-    let message = err.message().to_ascii_lowercase();
-    let needle = needle.to_ascii_lowercase();
-    assert!(message.contains(&needle), "message: {}", err.message());
-    assert!(format!("{err}").contains(err.message()));
-    err
+    test_support::assert_error_contains!(err, needle)
 }
 
 fn expect_geometry_error(mesh: MeshData, needle: &str) -> GeometryError {
     let topology = validate(mesh);
     let err = MeshGeometryBuilder::build(topology).expect_err("geometry must be rejected");
-    let message = err.message().to_ascii_lowercase();
-    let needle = needle.to_ascii_lowercase();
-    assert!(message.contains(&needle), "message: {}", err.message());
-    assert!(format!("{err}").contains(err.message()));
-    err
+    test_support::assert_error_contains!(err, needle)
 }
 
 fn assert_close(actual: f64, expected: f64) {
@@ -151,11 +143,7 @@ fn rejects_bad_owner_neighbour_and_cell_incidence() {
     expect_topology_error(mesh, "unreferenced");
 
     let three_face_cell = MeshData {
-        nodes: NodeCoords {
-            x: vec![0.0, 1.0, 0.0, 0.0],
-            y: vec![0.0, 0.0, 1.0, 0.0],
-            z: vec![0.0, 0.0, 0.0, 1.0],
-        },
+        nodes: test_support::tetra_nodes(),
         face_offsets: vec![0, 3, 6, 9],
         face_nodes: vec![0, 1, 2, 0, 2, 3, 0, 3, 1],
         owner: vec![0; 3],

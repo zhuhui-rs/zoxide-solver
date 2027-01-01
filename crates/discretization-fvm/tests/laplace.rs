@@ -1,95 +1,33 @@
 use std::collections::HashSet;
-use std::path::Path;
 
 use discretization_fvm::{
     BoundaryGroup, ColoredBoundaryGroup, DiscreteProblem, DiscretizationCapabilities,
     DiscretizationError, FvmDiscretization,
 };
 use linalg::{norm, solve_pcg, PcgOptions};
-use mesh_gen::{generate_hex_box, HexParams};
-use pde_model::{BinaryOp, Equation, FieldDecl, FieldId, FieldKind, OperatorId, PdeExpr, PdeModel};
-use solver::binding::{resolve_problem, ResolvedProblem};
-use solver::case_config::{parse_case_config_str, BoundaryKind, CaseConfig};
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
+use pde_model::{BinaryOp, Equation, FieldId, OperatorId, PdeExpr, PdeModel};
+use solver::binding::ResolvedProblem;
+use solver::case_config::BoundaryKind;
 
-fn laplace_model() -> PdeModel {
-    let residual = PdeExpr::Binary(
-        BinaryOp::Sub,
-        Box::new(PdeExpr::Call(
-            OperatorId::Laplacian,
-            vec![PdeExpr::FieldRef(FieldId::new(0))],
-        )),
-        Box::new(PdeExpr::Const(0.0)),
-    );
-    PdeModel::new(
-        "laplace3d",
-        3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
-        vec![],
-        vec![Equation::new(residual)],
-    )
-}
-
-fn laplace_case() -> CaseConfig {
-    let text = r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "U"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[solver]
-method = "pcg"
-tolerance = 1e-12
-max_iterations = 1000
-
-[output]
-vtk = "out.vtk"
-"#;
-    parse_case_config_str(text, Path::new("case")).expect("valid case config")
-}
-
-fn cube_geometry(n: u32) -> ValidatedGeometry {
-    let mesh = generate_hex_box(&HexParams::cube(n)).expect("cube mesh generation");
-    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
-    MeshGeometryBuilder::build(topology).expect("valid geometry")
-}
-
-fn resolved_with(model: PdeModel, case: CaseConfig, n: u32) -> ResolvedProblem {
-    resolve_problem(model, case, cube_geometry(n)).expect("binding must succeed")
-}
-
-fn resolved_laplace(n: u32) -> ResolvedProblem {
-    resolved_with(laplace_model(), laplace_case(), n)
+fn solved_laplace(n: u32) -> (ResolvedProblem, DiscreteProblem, Vec<f64>) {
+    let resolved = test_support::resolved_laplace(n);
+    let expected = resolved
+        .geometry
+        .cell_centers
+        .iter()
+        .map(|center| 1.0 - center[0])
+        .collect();
+    let problem = FvmDiscretization
+        .discretize(&resolved)
+        .expect("discretization must succeed");
+    (resolved, problem, expected)
 }
 
 fn expect_discretization_error(resolved: &ResolvedProblem, needle: &str) -> DiscretizationError {
     let err = FvmDiscretization
         .discretize(resolved)
         .expect_err("discretization must fail");
-    let message = err.message().to_ascii_lowercase();
-    let needle = needle.to_ascii_lowercase();
-    assert!(message.contains(&needle), "message: {}", err.message());
-    assert!(format!("{err}").contains(err.message()));
-    err
+    test_support::assert_error_contains!(err, needle)
 }
 
 #[test]
@@ -106,7 +44,7 @@ fn capabilities_and_single_cell_laplacian_system_match_analytic_values() {
         }
     );
 
-    let resolved = resolved_laplace(1);
+    let resolved = test_support::resolved_laplace(1);
     let problem: DiscreteProblem = FvmDiscretization
         .discretize(&resolved)
         .expect("discretization must succeed");
@@ -140,7 +78,7 @@ fn capabilities_and_single_cell_laplacian_system_match_analytic_values() {
 
 #[test]
 fn boundary_groups_merge_patches_and_color_with_unique_owner_per_color() {
-    let resolved = resolved_laplace(2);
+    let resolved = test_support::resolved_laplace(2);
     let problem = FvmDiscretization
         .discretize(&resolved)
         .expect("discretization must succeed");
@@ -182,16 +120,7 @@ fn assert_color_owner_uniqueness(colored: &ColoredBoundaryGroup) {
 
 #[test]
 fn solves_linear_patch_laplacian_with_pcg_exact_on_orthogonal_hex() {
-    let resolved = resolved_laplace(3);
-    let expected: Vec<f64> = resolved
-        .geometry
-        .cell_centers
-        .iter()
-        .map(|center| 1.0 - center[0])
-        .collect();
-    let problem = FvmDiscretization
-        .discretize(&resolved)
-        .expect("discretization must succeed");
+    let (_resolved, problem, expected) = solved_laplace(3);
 
     let result = solve_pcg(
         &problem.matrix,
@@ -218,16 +147,7 @@ fn solves_linear_patch_laplacian_with_pcg_exact_on_orthogonal_hex() {
 
 #[test]
 fn solves_patch_laplacian_through_steady_solve_and_solver_context() {
-    let resolved = resolved_laplace(2);
-    let expected: Vec<f64> = resolved
-        .geometry
-        .cell_centers
-        .iter()
-        .map(|center| 1.0 - center[0])
-        .collect();
-    let problem = FvmDiscretization
-        .discretize(&resolved)
-        .expect("discretization must succeed");
+    let (resolved, problem, expected) = solved_laplace(2);
     let steady = solver::steady::SteadyLinearSolve
         .solve(&problem)
         .expect("steady linear solve must succeed");
@@ -258,73 +178,28 @@ fn rejects_unsupported_model_equations() {
     let unsupported = PdeModel::new(
         "bad",
         3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
+        vec![test_support::scalar_field(0, "U")],
         vec![],
         vec![Equation::new(PdeExpr::Const(0.0))],
     );
-    let resolved = resolved_with(unsupported, laplace_case(), 1);
+    let resolved = test_support::resolve_cube(unsupported, test_support::laplace_case(), 1);
     expect_discretization_error(&resolved, "unsupported");
 
     let nonzero_source = PdeModel::new(
         "source",
         3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
+        vec![test_support::scalar_field(0, "U")],
         vec![],
-        vec![Equation::new(PdeExpr::Binary(
+        vec![Equation::new(test_support::laplacian_residual_with(
             BinaryOp::Sub,
-            Box::new(PdeExpr::Call(
-                OperatorId::Laplacian,
-                vec![PdeExpr::FieldRef(FieldId::new(0))],
-            )),
-            Box::new(PdeExpr::Const(1.0)),
+            1.0,
         ))],
     );
-    let resolved = resolved_with(nonzero_source, laplace_case(), 1);
+    let resolved = test_support::resolve_cube(nonzero_source, test_support::laplace_case(), 1);
     expect_discretization_error(&resolved, "unsupported");
 }
 
-#[test]
-fn rejects_boundary_bindings_for_a_different_field() {
-    let model = PdeModel::new(
-        "two_fields",
-        3,
-        vec![
-            FieldDecl {
-                id: FieldId::new(0),
-                name: "U".to_owned(),
-                kind: FieldKind::Scalar,
-            },
-            FieldDecl {
-                id: FieldId::new(1),
-                name: "T".to_owned(),
-                kind: FieldKind::Scalar,
-            },
-        ],
-        vec![],
-        vec![Equation::new(PdeExpr::Binary(
-            BinaryOp::Sub,
-            Box::new(PdeExpr::Call(
-                OperatorId::Laplacian,
-                vec![PdeExpr::FieldRef(FieldId::new(0))],
-            )),
-            Box::new(PdeExpr::Const(0.0)),
-        ))],
-    );
-    let case_text = r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-[boundaries.left]
+const T_BOUNDARIES: &str = r#"[boundaries.left]
 field = "T"
 kind = "dirichlet"
 value = 1.0
@@ -332,18 +207,29 @@ value = 1.0
 [boundaries.other]
 field = "T"
 kind = "neumann"
-value = 0.0
+value = 0.0"#;
 
-[solver]
-method = "pcg"
-tolerance = 1e-12
-max_iterations = 1000
-
-[output]
-vtk = "out.vtk"
-"#;
-    let case = parse_case_config_str(case_text, Path::new("case")).expect("case config");
-    let resolved = resolved_with(model, case, 1);
+#[test]
+fn rejects_boundary_bindings_for_a_different_field() {
+    let model = PdeModel::new(
+        "two_fields",
+        3,
+        vec![
+            test_support::scalar_field(0, "U"),
+            test_support::scalar_field(1, "T"),
+        ],
+        vec![],
+        vec![Equation::new(test_support::laplace_residual(FieldId::new(
+            0,
+        )))],
+    );
+    let case = test_support::parse_case_config(&test_support::case_config_text(
+        "cube.toml",
+        T_BOUNDARIES,
+        test_support::DEFAULT_SOLVER_BLOCK,
+        "out.vtk",
+    ));
+    let resolved = test_support::resolve_cube(model, case, 1);
     let err = expect_discretization_error(&resolved, "field");
     assert!(err.message().contains('T'), "message: {}", err.message());
 
@@ -360,19 +246,14 @@ vtk = "out.vtk"
 
 #[test]
 fn covers_model_lowering_variants_and_errors() {
-    let fields = || {
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }]
-    };
+    let fields = || vec![test_support::scalar_field(0, "U")];
     let laplacian_call = || {
         PdeExpr::Call(
             OperatorId::Laplacian,
             vec![PdeExpr::FieldRef(FieldId::new(0))],
         )
     };
+    let resolve = |model| test_support::resolve_cube(model, test_support::laplace_case(), 1);
 
     let bare = PdeModel::new(
         "bare",
@@ -381,7 +262,7 @@ fn covers_model_lowering_variants_and_errors() {
         vec![],
         vec![Equation::new(laplacian_call())],
     );
-    let resolved = resolved_with(bare, laplace_case(), 1);
+    let resolved = resolve(bare);
     let problem = FvmDiscretization
         .discretize(&resolved)
         .expect("bare laplacian call must lower");
@@ -394,11 +275,11 @@ fn covers_model_lowering_variants_and_errors() {
         vec![],
         vec![Equation::new(laplacian_call())],
     );
-    let resolved = resolved_with(dimension_2, laplace_case(), 1);
+    let resolved = resolve(dimension_2);
     expect_discretization_error(&resolved, "dimension");
 
     let no_equations = PdeModel::new("empty", 3, fields(), vec![], vec![]);
-    let resolved = resolved_with(no_equations, laplace_case(), 1);
+    let resolved = resolve(no_equations);
     expect_discretization_error(&resolved, "equation");
 
     let wrong_arity = PdeModel::new(
@@ -408,7 +289,7 @@ fn covers_model_lowering_variants_and_errors() {
         vec![],
         vec![Equation::new(PdeExpr::Call(OperatorId::Laplacian, vec![]))],
     );
-    let resolved = resolved_with(wrong_arity, laplace_case(), 1);
+    let resolved = resolve(wrong_arity);
     expect_discretization_error(&resolved, "laplacian");
 
     let non_field = PdeModel::new(
@@ -421,7 +302,7 @@ fn covers_model_lowering_variants_and_errors() {
             vec![PdeExpr::Const(1.0)],
         ))],
     );
-    let resolved = resolved_with(non_field, laplace_case(), 1);
+    let resolved = resolve(non_field);
     expect_discretization_error(&resolved, "unsupported");
 
     let undeclared_field = PdeModel::new(
@@ -434,7 +315,7 @@ fn covers_model_lowering_variants_and_errors() {
             vec![PdeExpr::FieldRef(FieldId::new(9))],
         ))],
     );
-    let resolved = resolved_with(undeclared_field, laplace_case(), 1);
+    let resolved = resolve(undeclared_field);
     expect_discretization_error(&resolved, "undeclared");
 
     let sub_non_laplacian = PdeModel::new(
@@ -448,6 +329,6 @@ fn covers_model_lowering_variants_and_errors() {
             Box::new(PdeExpr::Const(0.0)),
         ))],
     );
-    let resolved = resolved_with(sub_non_laplacian, laplace_case(), 1);
+    let resolved = resolve(sub_non_laplacian);
     expect_discretization_error(&resolved, "unsupported");
 }

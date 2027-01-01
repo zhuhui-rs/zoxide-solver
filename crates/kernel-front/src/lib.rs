@@ -10,52 +10,10 @@ use syn::{
     Signature, Stmt, Type, TypeParamBound,
 };
 
-/// Error produced while parsing, validating or expanding a kernel definition.
-#[derive(Debug)]
-pub struct KernelError {
-    message: String,
-    span: Span,
-}
-
-impl KernelError {
-    fn new(span: Span, message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            span,
-        }
-    }
-
-    /// Human-readable diagnostic without location decoration.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
-    /// Source span associated with this error.
-    pub fn span(&self) -> Span {
-        self.span
-    }
-
-    /// Render the error as a Rust compile_error! token stream.
-    pub fn to_compile_error(&self) -> TokenStream {
-        syn::Error::new(self.span, self.message.clone()).to_compile_error()
-    }
-}
-
-impl std::fmt::Display for KernelError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for KernelError {}
-
-impl From<syn::Error> for KernelError {
-    fn from(error: syn::Error) -> Self {
-        Self {
-            message: error.to_string(),
-            span: error.span(),
-        }
-    }
+error_macros::define_span_error! {
+    /// Error produced while parsing, validating or expanding a kernel definition.
+    #[derive(Debug)]
+    pub struct KernelError;
 }
 
 /// Registered compile-time strategy family (a DSL-level concept, not a Rust
@@ -698,6 +656,39 @@ fn unsupported_statement_expr(expr: &Expr) -> KernelError {
     )
 }
 
+fn is_arithmetic_binary_op(op: &BinOp) -> bool {
+    matches!(op, BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_))
+}
+
+enum AssignmentPathTarget<'a> {
+    Local,
+    Param(&'a Param, &'a Ident),
+}
+
+fn resolve_assignment_path<'a>(
+    expr: &'a Expr,
+    params: &'a [Param],
+    locals: &[LocalInfo],
+) -> Result<AssignmentPathTarget<'a>, KernelError> {
+    let ident = simple_ident(expr, "assignment target")?;
+    if let Some(mutable) = local_mutability(locals, ident) {
+        if !mutable {
+            return Err(KernelError::new(
+                ident.span(),
+                format!("cannot assign to immutable local '{ident}'"),
+            ));
+        }
+        return Ok(AssignmentPathTarget::Local);
+    }
+    if let Some(param) = find_param(params, ident) {
+        return Ok(AssignmentPathTarget::Param(param, ident));
+    }
+    Err(KernelError::new(
+        ident.span(),
+        format!("undeclared identifier '{ident}'"),
+    ))
+}
+
 fn validate_plain_assignment(
     assignment: &ExprAssign,
     params: &[Param],
@@ -710,21 +701,10 @@ fn validate_plain_assignment(
             validate_index_expr(&index.index, params, locals, false)?;
         }
         Expr::Path(_) => {
-            let ident = simple_ident(&assignment.left, "assignment target")?;
-            if let Some(mutable) = local_mutability(locals, ident) {
-                if !mutable {
-                    return Err(KernelError::new(
-                        ident.span(),
-                        format!("cannot assign to immutable local '{ident}'"),
-                    ));
-                }
-            } else if let Some(param) = find_param(params, ident) {
+            if let AssignmentPathTarget::Param(param, ident) =
+                resolve_assignment_path(&assignment.left, params, locals)?
+            {
                 return Err(param_assignment_error(param, ident));
-            } else {
-                return Err(KernelError::new(
-                    ident.span(),
-                    format!("undeclared identifier '{ident}'"),
-                ));
             }
         }
         other => {
@@ -745,15 +725,9 @@ fn validate_compound_assignment(
 ) -> Result<(), KernelError> {
     match &*assignment.left {
         Expr::Path(_) => {
-            let ident = simple_ident(&assignment.left, "assignment target")?;
-            if let Some(mutable) = local_mutability(locals, ident) {
-                if !mutable {
-                    return Err(KernelError::new(
-                        ident.span(),
-                        format!("cannot assign to immutable local '{ident}'"),
-                    ));
-                }
-            } else if let Some(param) = find_param(params, ident) {
+            if let AssignmentPathTarget::Param(param, ident) =
+                resolve_assignment_path(&assignment.left, params, locals)?
+            {
                 if param.kind != ParamKind::ReduceF64Sum {
                     return Err(param_assignment_error(param, ident));
                 }
@@ -763,11 +737,6 @@ fn validate_compound_assignment(
                         format!("reduction parameter '{ident}' only supports +="),
                     ));
                 }
-            } else {
-                return Err(KernelError::new(
-                    ident.span(),
-                    format!("undeclared identifier '{ident}'"),
-                ));
             }
         }
         Expr::Index(index) => {
@@ -940,10 +909,7 @@ fn validate_expr(
             validate_index_expr(&index.index, params, locals, false)
         }
         Expr::Binary(binary) => {
-            if !matches!(
-                binary.op,
-                BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_)
-            ) {
+            if !is_arithmetic_binary_op(&binary.op) {
                 return Err(KernelError::new(
                     expr.span(),
                     "unsupported kernel expression: only + - * / operators are allowed",
@@ -1107,10 +1073,7 @@ fn validate_index_expr(
             validate_index_expr(&index.index, params, locals, true)
         }
         Expr::Binary(binary) => {
-            if !matches!(
-                binary.op,
-                BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_)
-            ) {
+            if !is_arithmetic_binary_op(&binary.op) {
                 return Err(invalid_index_expr(expr));
             }
             validate_index_expr(&binary.left, params, locals, true)?;

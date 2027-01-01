@@ -1,8 +1,5 @@
 use pde_front::{parse_pde_str, parse_pde_tokens, PdeError};
-use pde_model::{
-    BinaryOp, Equation, FieldDecl, FieldId, FieldKind, OperatorId, ParamId, ParameterDecl, PdeExpr,
-    PdeModel, ScalarType,
-};
+use pde_model::{Equation, FieldId};
 use proc_macro2::TokenStream;
 
 const LAPLACE: &str = r#"
@@ -18,35 +15,10 @@ equation {
 }
 "#;
 
-fn laplace_residual(field: FieldId) -> PdeExpr {
-    PdeExpr::Binary(
-        BinaryOp::Sub,
-        Box::new(PdeExpr::Call(
-            OperatorId::Laplacian,
-            vec![PdeExpr::FieldRef(field)],
-        )),
-        Box::new(PdeExpr::Const(0.0)),
-    )
-}
-
-fn expected_laplace() -> PdeModel {
-    PdeModel::new(
-        "laplace3d",
-        3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
-        vec![],
-        vec![Equation::new(laplace_residual(FieldId::new(0)))],
-    )
-}
-
 #[test]
 fn parses_laplace3d_exact_model() {
     let model = parse_pde_str(LAPLACE).expect("valid laplace3d model");
-    assert_eq!(model, expected_laplace());
+    assert_eq!(model, test_support::laplace_model());
     assert_eq!(model.schema_version, 1);
 }
 
@@ -54,7 +26,7 @@ fn parses_laplace3d_exact_model() {
 fn parse_pde_tokens_accepts_token_stream_and_matches_str_parser() {
     let tokens: TokenStream = LAPLACE.parse().expect("valid token stream");
     let from_tokens = parse_pde_tokens(tokens).expect("parse token stream");
-    assert_eq!(from_tokens, expected_laplace());
+    assert_eq!(from_tokens, test_support::laplace_model());
 }
 
 #[test]
@@ -76,32 +48,19 @@ equation {
     let model = parse_pde_str(input).expect("valid model with parameters");
     assert_eq!(model.name, "param_model");
     assert_eq!(model.dimension, 3);
-    assert_eq!(
-        model.fields,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }]
-    );
+    assert_eq!(model.fields, vec![test_support::scalar_field(0, "U")]);
     assert_eq!(
         model.parameters,
         vec![
-            ParameterDecl {
-                id: ParamId::new(0),
-                name: "c".to_owned(),
-                ty: ScalarType::F64,
-            },
-            ParameterDecl {
-                id: ParamId::new(1),
-                name: "k".to_owned(),
-                ty: ScalarType::F64,
-            },
+            test_support::scalar_param(0, "c"),
+            test_support::scalar_param(1, "k"),
         ]
     );
     assert_eq!(
         model.equations,
-        vec![Equation::new(laplace_residual(FieldId::new(0)))]
+        vec![Equation::new(test_support::laplace_residual(FieldId::new(
+            0
+        )))]
     );
 }
 

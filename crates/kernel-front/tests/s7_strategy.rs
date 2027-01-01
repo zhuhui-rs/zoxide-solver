@@ -1,22 +1,20 @@
 use kernel_front::expand_kernel_str;
 use proc_macro2::TokenStream;
 
-const CONV: &str = r#"
-fn conv_flux<S: Interp>(
-    phi: &FaceField<f64>,
-    owner: &FaceField<usize>,
-    neighbour: &FaceField<usize>,
-    field: &CellField<f64>,
-    flux: &mut FaceField<f64>,
-) {
-    for f in internal_faces() {
-        let o: usize = owner[f];
-        let n: usize = neighbour[f];
-        let v: f64 = S::face_value(phi[f], field[o], field[n]);
-        flux[f] = phi[f] * v;
-    }
+const KERNEL_TEMPLATE: &str = include_str!("fixtures/kernel_template.tmpl");
+
+fn kernel_source(name: &str, signature: &str, body: &str) -> String {
+    KERNEL_TEMPLATE
+        .replace("NAME", name)
+        .replace("<SIGNATURE>", signature)
+        .replace("BODY", body)
 }
-"#;
+
+const CONV_BODY: &str = "let o: usize = owner[f];\n        let n: usize = neighbour[f];\n        let v: f64 = S::face_value(phi[f], field[o], field[n]);\n        flux[f] = phi[f] * v;";
+
+fn conv_source() -> String {
+    kernel_source("conv_flux", "<S: Interp>", CONV_BODY)
+}
 
 fn expand_items(input: &str) -> Vec<syn::ItemFn> {
     let tokens: TokenStream = expand_kernel_str(input).expect("kernel must expand");
@@ -32,7 +30,7 @@ fn expand_items(input: &str) -> Vec<syn::ItemFn> {
 
 #[test]
 fn expands_strategy_kernel_into_per_strategy_functions() {
-    let items = expand_items(CONV);
+    let items = expand_items(&conv_source());
     assert_eq!(items.len(), 2);
     assert_eq!(items[0].sig.ident, "conv_flux__first_order_upwind");
     assert_eq!(items[1].sig.ident, "conv_flux__central");
@@ -60,7 +58,7 @@ fn expands_strategy_kernel_into_per_strategy_functions() {
 
 #[test]
 fn upwind_expansion_inlines_branch_on_flux_sign() {
-    let items = expand_items(CONV);
+    let items = expand_items(&conv_source());
     let body = &items[0].block;
     let body = quote::quote!(#body).to_string();
     assert!(body.contains("if"), "body: {body}");
@@ -71,7 +69,7 @@ fn upwind_expansion_inlines_branch_on_flux_sign() {
 
 #[test]
 fn central_expansion_inlines_average_of_neighbours() {
-    let items = expand_items(CONV);
+    let items = expand_items(&conv_source());
     let body = &items[1].block;
     let body = quote::quote!(#body).to_string();
     assert!(body.contains("0.5"), "body: {body}");
@@ -109,21 +107,7 @@ fn expect_error(input: &str) -> String {
 }
 
 fn with_signature(signature: &str) -> String {
-    format!(
-        r#"
-fn k{signature}(
-    phi: &FaceField<f64>,
-    owner: &FaceField<usize>,
-    neighbour: &FaceField<usize>,
-    field: &CellField<f64>,
-    flux: &mut FaceField<f64>,
-) {{
-    for f in internal_faces() {{
-        flux[f] = phi[f];
-    }}
-}}
-"#
-    )
+    kernel_source("k", signature, "flux[f] = phi[f];")
 }
 
 #[test]
@@ -175,24 +159,10 @@ fn rejects_missing_and_multiple_bounds() {
 }
 
 fn conv_body(call: &str) -> String {
-    format!(
-        r#"
-fn k<S: Interp>(
-    phi: &FaceField<f64>,
-    owner: &FaceField<usize>,
-    neighbour: &FaceField<usize>,
-    field: &CellField<f64>,
-    flux: &mut FaceField<f64>,
-) {{
-    for f in internal_faces() {{
-        let o: usize = owner[f];
-        let n: usize = neighbour[f];
-        let v: f64 = {call};
-        flux[f] = phi[f] * v;
-    }}
-}}
-"#
-    )
+    let body = format!(
+        "let o: usize = owner[f];\n        let n: usize = neighbour[f];\n        let v: f64 = {call};\n        flux[f] = phi[f] * v;"
+    );
+    kernel_source("k", "<S: Interp>", &body)
 }
 
 #[test]

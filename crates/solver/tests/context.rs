@@ -1,17 +1,9 @@
 use std::collections::BTreeMap;
 
 use linalg::{BlockCsrMatrix, BlockCsrPattern};
-use mesh_gen::{generate_hex_box, HexParams};
 use pde_model::FieldId;
 use solver::case_config::{SolverConfig, SolverMethod};
 use solver::context::{ContextError, Field, SolverContext};
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
-
-fn cube_geometry(n: u32) -> ValidatedGeometry {
-    let mesh = generate_hex_box(&HexParams::cube(n)).expect("mesh generation");
-    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
-    MeshGeometryBuilder::build(topology).expect("valid geometry")
-}
 
 fn config() -> SolverConfig {
     SolverConfig {
@@ -28,7 +20,7 @@ fn single_cell_matrix() -> BlockCsrMatrix {
 
 #[test]
 fn context_owns_fields_and_matrix_and_solves_steady_system() {
-    let geometry = cube_geometry(1);
+    let geometry = test_support::cube_geometry(1);
     let mut context = SolverContext::new(geometry);
     assert_eq!(context.n_cells(), 1);
     assert!(context.field(FieldId::new(0)).is_none());
@@ -56,7 +48,7 @@ fn context_owns_fields_and_matrix_and_solves_steady_system() {
 
 #[test]
 fn context_rejects_invalid_field_and_linear_system_shapes() {
-    let mut context = SolverContext::new(cube_geometry(1));
+    let mut context = SolverContext::new(test_support::cube_geometry(1));
     let err = context
         .set_field(Field {
             id: FieldId::new(0),
@@ -64,56 +56,35 @@ fn context_rejects_invalid_field_and_linear_system_shapes() {
             values: vec![0.0, 1.0],
         })
         .expect_err("wrong field length must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("field"),
-        "message: {}",
-        err.message()
-    );
-    assert!(format!("{err}").contains(err.message()));
+    test_support::assert_error_contains!(err, "field");
 
     let two_cell_pattern = BlockCsrPattern::from_symmetric_edges(2, &[]).expect("two-row pattern");
     let two_cell_matrix = BlockCsrMatrix::from_pattern(two_cell_pattern);
     let err = context
         .set_linear_system(two_cell_matrix, vec![2.0], config())
         .expect_err("wrong matrix rows must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("matrix"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "matrix");
 
     let err = context
         .set_linear_system(single_cell_matrix(), vec![1.0, 2.0], config())
         .expect_err("wrong rhs length must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("rhs"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "rhs");
 }
 
 #[test]
 fn context_reports_missing_linear_system_or_solver_config() {
-    let mut context = SolverContext::new(cube_geometry(1));
+    let mut context = SolverContext::new(test_support::cube_geometry(1));
     let err = context
         .solve_steady()
         .expect_err("missing system must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("linear system"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "linear system");
 
     context.matrix = Some(single_cell_matrix());
     context.rhs = vec![2.0];
     let err = context
         .solve_steady()
         .expect_err("missing solver config must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("solver"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "solver");
 }
 
 #[test]

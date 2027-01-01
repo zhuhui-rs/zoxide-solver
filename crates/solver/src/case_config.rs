@@ -1,7 +1,6 @@
 //! CaseConfig.toml parsing, schema checks and path resolution.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -65,32 +64,12 @@ pub struct OutputConfig {
     pub vtk: PathBuf,
 }
 
-/// Structured CaseConfig parsing/validation error.
-#[derive(Debug)]
-pub struct CaseConfigError {
-    message: String,
+error_macros::define_message_error! {
+    /// Structured CaseConfig parsing/validation error.
+    #[derive(Debug)]
+    pub struct CaseConfigError;
+    fn new;
 }
-
-impl CaseConfigError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for CaseConfigError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for CaseConfigError {}
 
 impl From<toml::de::Error> for CaseConfigError {
     fn from(error: toml::de::Error) -> Self {

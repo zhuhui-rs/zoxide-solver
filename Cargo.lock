@@ -10,12 +10,14 @@ version = "0.1.0"
 name = "discretization-fvm"
 version = "0.1.0"
 dependencies = [
+ "error-macros",
  "fvm-kernels",
  "linalg",
  "mesh-core",
  "mesh-gen",
  "pde-model",
  "solver",
+ "test-support",
 ]
 
 [[package]]
@@ -23,6 +25,14 @@ name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+
+[[package]]
+name = "error-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn",
+]
 
 [[package]]
 name = "fvm-kernels"
@@ -51,6 +61,7 @@ dependencies = [
 name = "kernel-front"
 version = "0.1.0"
 dependencies = [
+ "error-macros",
  "proc-macro2",
  "quote",
  "syn",
@@ -67,7 +78,9 @@ dependencies = [
 name = "linalg"
 version = "0.1.0"
 dependencies = [
+ "error-macros",
  "kernel-macros",
+ "test-support",
 ]
 
 [[package]]
@@ -97,16 +110,19 @@ version = "0.1.0"
 dependencies = [
  "pde-macro",
  "pde-model",
+ "test-support",
 ]
 
 [[package]]
 name = "pde-front"
 version = "0.1.0"
 dependencies = [
+ "error-macros",
  "pde-model",
  "proc-macro2",
  "quote",
  "syn",
+ "test-support",
 ]
 
 [[package]]
@@ -119,6 +135,9 @@ dependencies = [
 [[package]]
 name = "pde-model"
 version = "0.1.0"
+dependencies = [
+ "test-support",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -181,11 +200,13 @@ dependencies = [
 name = "solver"
 version = "0.1.0"
 dependencies = [
+ "error-macros",
  "linalg",
  "mesh-core",
  "mesh-gen",
  "pde-model",
  "serde",
+ "test-support",
  "toml",
 ]
 
@@ -198,6 +219,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "test-support"
+version = "0.1.0"
+dependencies = [
+ "linalg",
+ "mesh-core",
+ "mesh-gen",
+ "pde-model",
+ "solver",
 ]
 
 [[package]]
@@ -255,6 +287,7 @@ dependencies = [
  "mesh-gen",
  "pde-model",
  "solver",
+ "test-support",
 ]
 
 [[package]]
@@ -262,7 +295,7 @@ name = "walking-skeleton"
 version = "0.1.0"
 dependencies = [
  "backend",
- "kernel-macros",
+ "linalg",
 ]
 
 [[package]]
@@ -276,9 +309,11 @@ name = "zoxide-laplace"
 version = "0.1.0"
 dependencies = [
  "discretization-fvm",
+ "error-macros",
  "mesh-core",
  "mesh-gen",
  "mesh-toml",
  "pde-dsl",
  "solver",
+ "test-support",
 ]

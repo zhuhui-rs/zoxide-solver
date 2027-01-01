@@ -12,3 +12,7 @@ pde-model = { path = "../pde-model" }
 syn = { workspace = true, features = ["full"] }
 quote.workspace = true
 proc-macro2.workspace = true
+error-macros = { path = "../error-macros" }
+
+[dev-dependencies]
+test-support = { path = "../test-support" }

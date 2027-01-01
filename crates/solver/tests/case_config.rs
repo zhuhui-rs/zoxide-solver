@@ -7,35 +7,9 @@ use solver::case_config::{
     MeshConfig, OutputConfig, SolverConfig, SolverMethod,
 };
 
-const VALID: &str = r#"
-schema_version = 1
-
-[mesh]
-path = "meshes/cube.toml"
-
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "U"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[solver]
-method = "pcg"
-tolerance = 1e-12
-max_iterations = 1000
-
-[output]
-vtk = "out/laplace.vtk"
-"#;
+fn valid() -> String {
+    test_support::laplace_case_text()
+}
 
 fn without_first(input: &str, needle: &str) -> String {
     input.replacen(needle, "", 1)
@@ -43,17 +17,13 @@ fn without_first(input: &str, needle: &str) -> String {
 
 fn expect_rejected(input: &str, needle: &str) -> CaseConfigError {
     let err = parse_case_config_str(input, Path::new("case")).expect_err("config must be rejected");
-    let message = err.message().to_ascii_lowercase();
-    let needle = needle.to_ascii_lowercase();
-    assert!(message.contains(&needle), "message: {}", err.message());
-    assert!(format!("{err}").contains(err.message()));
-    err
+    test_support::assert_error_contains!(err, needle)
 }
 
 #[test]
 fn parses_valid_case_config_and_resolves_relative_paths() {
     let base = Path::new("cases").join("laplace");
-    let config = parse_case_config_str(VALID, &base).expect("valid config must parse");
+    let config = parse_case_config_str(&valid(), &base).expect("valid config must parse");
 
     assert_eq!(config.schema_version, 1);
     assert_eq!(
@@ -115,7 +85,7 @@ fn parses_case_file_relative_to_its_directory_and_reports_read_errors() {
     ));
     fs::create_dir_all(&dir).expect("create temp case dir");
     let case_path = dir.join("case.toml");
-    fs::write(&case_path, VALID).expect("write case file");
+    fs::write(&case_path, valid()).expect("write case file");
 
     let config = parse_case_config_file(&case_path).expect("case file must parse");
     assert_eq!(config.mesh.path, dir.join("meshes/cube.toml"));
@@ -135,12 +105,12 @@ fn parses_case_file_relative_to_its_directory_and_reports_read_errors() {
 #[test]
 fn rejects_wrong_or_missing_schema_version() {
     expect_rejected(
-        &VALID.replace("schema_version = 1", "schema_version = 2"),
+        &valid().replace("schema_version = 1", "schema_version = 2"),
         "schema_version",
     );
     expect_rejected(
         &without_first(
-            VALID,
+            &valid(),
             "schema_version = 1
 ",
         ),
@@ -150,61 +120,64 @@ fn rejects_wrong_or_missing_schema_version() {
 
 #[test]
 fn rejects_unknown_fields_everywhere_and_initial_block() {
-    let top_level = VALID.replace("schema_version = 1", "schema_version = 1\nbogus = 1");
+    let top_level = valid().replace("schema_version = 1", "schema_version = 1\nbogus = 1");
     expect_rejected(&top_level, "bogus");
 
-    let mesh = VALID.replace("[mesh]\npath =", "[mesh]\nextra = 1\npath =");
+    let mesh = valid().replace("[mesh]\npath =", "[mesh]\nextra = 1\npath =");
     expect_rejected(&mesh, "extra");
 
-    let boundary = VALID.replace("value = 1.0\n", "value = 1.0\nextra = 1\n");
+    let boundary = valid().replace("value = 1.0\n", "value = 1.0\nextra = 1\n");
     expect_rejected(&boundary, "extra");
 
-    let solver = VALID.replace(
+    let solver = valid().replace(
         "max_iterations = 1000\n",
         "max_iterations = 1000\nextra = 1\n",
     );
     expect_rejected(&solver, "extra");
 
-    let output = VALID.replace("vtk = ", "extra = 1\nvtk = ");
+    let output = valid().replace("vtk = ", "extra = 1\nvtk = ");
     expect_rejected(&output, "extra");
 
-    let initial = format!("{VALID}\n[initial]\nU = 0.0\n");
+    let initial = format!("{}\n[initial]\nU = 0.0\n", valid());
     expect_rejected(&initial, "initial");
 }
 
 #[test]
 fn rejects_missing_required_sections_and_fields() {
     expect_rejected(
-        &without_first(VALID, "path = \"meshes/cube.toml\"\n"),
+        &without_first(&valid(), "path = \"meshes/cube.toml\"\n"),
         "path",
     );
-    expect_rejected(&without_first(VALID, "field = \"U\"\n"), "field");
-    expect_rejected(&without_first(VALID, "kind = \"dirichlet\"\n"), "kind");
-    expect_rejected(&without_first(VALID, "value = 1.0\n"), "value");
-    expect_rejected(&without_first(VALID, "method = \"pcg\"\n"), "method");
-    expect_rejected(&without_first(VALID, "tolerance = 1e-12\n"), "tolerance");
+    expect_rejected(&without_first(&valid(), "field = \"U\"\n"), "field");
+    expect_rejected(&without_first(&valid(), "kind = \"dirichlet\"\n"), "kind");
+    expect_rejected(&without_first(&valid(), "value = 1.0\n"), "value");
+    expect_rejected(&without_first(&valid(), "method = \"pcg\"\n"), "method");
+    expect_rejected(&without_first(&valid(), "tolerance = 1e-12\n"), "tolerance");
     expect_rejected(
-        &without_first(VALID, "max_iterations = 1000\n"),
+        &without_first(&valid(), "max_iterations = 1000\n"),
         "max_iterations",
     );
-    expect_rejected(&without_first(VALID, "vtk = \"out/laplace.vtk\"\n"), "vtk");
+    expect_rejected(
+        &without_first(&valid(), "vtk = \"out/laplace.vtk\"\n"),
+        "vtk",
+    );
 
-    let without_mesh = VALID.replace("[mesh]\npath = \"meshes/cube.toml\"\n\n", "");
+    let without_mesh = valid().replace("[mesh]\npath = \"meshes/cube.toml\"\n\n", "");
     expect_rejected(&without_mesh, "mesh");
 
-    let without_solver = VALID.replace(
+    let without_solver = valid().replace(
         "[solver]\nmethod = \"pcg\"\ntolerance = 1e-12\nmax_iterations = 1000\n\n",
         "",
     );
     expect_rejected(&without_solver, "solver");
 
-    let without_output = VALID.replace("[output]\nvtk = \"out/laplace.vtk\"\n", "");
+    let without_output = valid().replace("[output]\nvtk = \"out/laplace.vtk\"\n", "");
     expect_rejected(&without_output, "output");
 }
 
 #[test]
 fn rejects_empty_boundaries_table() {
-    let input = VALID
+    let input = valid()
         .replace(
             "[boundaries.left]\nfield = \"U\"\nkind = \"dirichlet\"\nvalue = 1.0\n\n",
             "",
@@ -223,16 +196,16 @@ fn rejects_empty_boundaries_table() {
 
 #[test]
 fn rejects_unknown_boundary_kind_and_solver_method() {
-    let bad_kind = VALID.replace("kind = \"dirichlet\"", "kind = \"robin\"");
+    let bad_kind = valid().replace("kind = \"dirichlet\"", "kind = \"robin\"");
     expect_rejected(&bad_kind, "robin");
 
-    let bad_method = VALID.replace("method = \"pcg\"", "method = \"gmres\"");
+    let bad_method = valid().replace("method = \"pcg\"", "method = \"gmres\"");
     expect_rejected(&bad_method, "gmres");
 }
 
 #[test]
 fn parses_bicgstab_solver_method() {
-    let input = VALID.replace("method = \"pcg\"", "method = \"bicgstab\"");
+    let input = valid().replace("method = \"pcg\"", "method = \"bicgstab\"");
     let config = parse_case_config_str(&input, Path::new("case")).expect("bicgstab must parse");
     assert_eq!(config.solver.method, SolverMethod::Bicgstab);
 }
@@ -241,19 +214,19 @@ fn parses_bicgstab_solver_method() {
 fn rejects_invalid_solver_parameters() {
     let cases = [
         (
-            VALID.replace("tolerance = 1e-12", "tolerance = 0.0"),
+            valid().replace("tolerance = 1e-12", "tolerance = 0.0"),
             "tolerance",
         ),
         (
-            VALID.replace("tolerance = 1e-12", "tolerance = -1.0"),
+            valid().replace("tolerance = 1e-12", "tolerance = -1.0"),
             "tolerance",
         ),
         (
-            VALID.replace("tolerance = 1e-12", "tolerance = nan"),
+            valid().replace("tolerance = 1e-12", "tolerance = nan"),
             "tolerance",
         ),
         (
-            VALID.replace("max_iterations = 1000", "max_iterations = 0"),
+            valid().replace("max_iterations = 1000", "max_iterations = 0"),
             "max_iterations",
         ),
     ];
@@ -264,12 +237,12 @@ fn rejects_invalid_solver_parameters() {
 
 #[test]
 fn rejects_invalid_boundary_values() {
-    let string_value = VALID.replace("value = 1.0", "value = \"1.0\"");
+    let string_value = valid().replace("value = 1.0", "value = \"1.0\"");
     let err = parse_case_config_str(&string_value, Path::new("case"))
         .expect_err("string boundary value must fail");
     assert!(!err.message().is_empty());
 
-    let nan_value = VALID.replace("value = 1.0", "value = nan");
+    let nan_value = valid().replace("value = 1.0", "value = nan");
     expect_rejected(&nan_value, "value");
 }
 

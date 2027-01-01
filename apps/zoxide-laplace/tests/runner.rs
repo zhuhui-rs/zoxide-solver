@@ -1,70 +1,13 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
 use mesh_core::MeshData;
 use mesh_gen::{generate_hex_box, HexParams};
-use mesh_toml::{write_mesh_toml_file, write_mesh_toml_str};
+use mesh_toml::write_mesh_toml_str;
 use zoxide_laplace::{run_laplace_case, vtk, LaplacianRunError};
 
-fn unique_temp_dir(tag: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "zoxide-laplace-{tag}-{}-{unique}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
-fn valid_case_text(solver_block: &str) -> String {
-    format!(
-        r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "U"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-{solver_block}
-
-[output]
-vtk = "out/laplace.vtk"
-"#
-    )
-}
-
-const DEFAULT_SOLVER: &str = r#"
-[solver]
-method = "pcg"
-tolerance = 1e-12
-max_iterations = 1000
-"#;
-
-fn write_case(dir: &Path, case_text: &str) -> PathBuf {
-    let mesh: MeshData = generate_hex_box(&HexParams::cube(2)).expect("mesh generation");
-    write_mesh_toml_file(dir.join("cube.toml"), &mesh).expect("write mesh");
-    let case_path = dir.join("case.toml");
-    fs::write(&case_path, case_text).expect("write case");
-    case_path
-}
+mod common;
+use common::{unique_temp_dir, valid_case_text, write_case, DEFAULT_SOLVER};
 
 #[test]
 fn runner_solves_case_writes_deterministic_vtk_and_reports_residuals() {
@@ -122,32 +65,19 @@ fn runner_reports_missing_or_invalid_case_and_mesh_files() {
     let dir = unique_temp_dir("errors");
     let missing_case = dir.join("missing-case.toml");
     let err = run_laplace_case(&missing_case).expect_err("missing case must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("case config"),
-        "message: {}",
-        err.message()
-    );
-    assert!(format!("{err}").contains(err.message()));
+    test_support::assert_error_contains!(err, "case config");
     fn assert_std_error<T: std::error::Error>() {}
     assert_std_error::<LaplacianRunError>();
 
     let missing_mesh_case = dir.join("missing-mesh.toml");
     fs::write(&missing_mesh_case, valid_case_text(DEFAULT_SOLVER)).expect("write case");
     let err = run_laplace_case(&missing_mesh_case).expect_err("missing mesh must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("mesh"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "mesh");
 
     let bad_case_path = dir.join("bad-case.toml");
     fs::write(&bad_case_path, "schema_version = 1\nbogus = 1\n").expect("write bad case");
     let err = run_laplace_case(&bad_case_path).expect_err("invalid case must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("case config"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "case config");
 
     let bad_mesh_dir = unique_temp_dir("badmesh");
     let mut mesh: MeshData = generate_hex_box(&HexParams::cube(1)).expect("mesh generation");
@@ -157,11 +87,7 @@ fn runner_reports_missing_or_invalid_case_and_mesh_files() {
     let bad_mesh_case = bad_mesh_dir.join("case.toml");
     fs::write(&bad_mesh_case, valid_case_text(DEFAULT_SOLVER)).expect("write case");
     let err = run_laplace_case(&bad_mesh_case).expect_err("invalid mesh must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("topology"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "topology");
     fs::remove_dir_all(&bad_mesh_dir).expect("cleanup");
 
     fs::remove_dir_all(&dir).expect("cleanup");
@@ -178,11 +104,7 @@ max_iterations = 1
 "#;
     let case_path = write_case(&dir, &valid_case_text(solver));
     let err = run_laplace_case(&case_path).expect_err("non-converged run must fail");
-    assert!(
-        err.message().to_ascii_lowercase().contains("converge"),
-        "message: {}",
-        err.message()
-    );
+    test_support::assert_error_contains!(err, "converge");
     fs::remove_dir_all(&dir).expect("cleanup");
 }
 

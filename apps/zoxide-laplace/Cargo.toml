@@ -15,8 +15,10 @@ path = "src/main.rs"
 pde-dsl = { path = "../../crates/pde-dsl" }
 solver = { path = "../../crates/solver" }
 discretization-fvm = { path = "../../crates/discretization-fvm" }
+error-macros = { path = "../../crates/error-macros" }
 mesh-toml.workspace = true
 
 [dev-dependencies]
 mesh-core.workspace = true
 mesh-gen.workspace = true
+test-support = { path = "../../crates/test-support" }

@@ -1,7 +1,6 @@
 //! Flat solver context owning validated geometry, fields and the linear system.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 use linalg::BlockCsrMatrix;
 use pde_model::FieldId;
@@ -18,32 +17,12 @@ pub struct Field {
     pub values: Vec<f64>,
 }
 
-/// Structured error for SolverContext state installation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContextError {
-    message: String,
+error_macros::define_message_error! {
+    /// Structured error for SolverContext state installation.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ContextError;
+    fn new;
 }
-
-impl ContextError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for ContextError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ContextError {}
 
 /// Flat owner of validated geometry, fields and the linear system.
 #[derive(Debug)]

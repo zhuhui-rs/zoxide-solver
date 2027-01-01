@@ -2,6 +2,7 @@
 
 mod bicgstab;
 mod block_csr;
+mod iterative;
 mod kernels;
 mod pcg;
 

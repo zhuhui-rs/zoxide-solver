@@ -1,63 +1,22 @@
 //! Solver-side mesh topology validation and geometry construction.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 
 use mesh_core::{MeshData, NodeCoords};
 
-/// Topology validation error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MeshValidationError {
-    message: String,
+error_macros::define_message_error! {
+    /// Topology validation error.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct MeshValidationError;
+    fn new;
 }
 
-impl MeshValidationError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
+error_macros::define_message_error! {
+    /// Geometry construction/validation error.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct GeometryError;
+    fn new;
 }
-
-impl fmt::Display for MeshValidationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for MeshValidationError {}
-
-/// Geometry construction/validation error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GeometryError {
-    message: String,
-}
-
-impl GeometryError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for GeometryError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for GeometryError {}
 
 /// Topology that passed solver-side structural validation.
 #[derive(Debug)]
@@ -332,7 +291,7 @@ fn build_geometry(topology: TopologyValidatedMesh) -> Result<ValidatedGeometry, 
             } else {
                 -1.0
             };
-            let offset = sub(face_centers[face], *center);
+            let offset = subtract3(face_centers[face], *center);
             divergence += sign * dot(offset, face_area_vectors[face]);
         }
         let volume = divergence / 3.0;
@@ -348,7 +307,7 @@ fn build_geometry(topology: TopologyValidatedMesh) -> Result<ValidatedGeometry, 
         if face < n_internal {
             let owner = topology.mesh.owner[face] as usize;
             let neighbour = topology.mesh.neighbour[face] as usize;
-            let direction = sub(cell_centers[neighbour], cell_centers[owner]);
+            let direction = subtract3(cell_centers[neighbour], cell_centers[owner]);
             if dot(face_area_vectors[face], direction) <= 0.0 {
                 return Err(GeometryError::new(format!(
                     "internal face {face} has invalid orientation: area vector must point from owner to neighbour"
@@ -356,7 +315,7 @@ fn build_geometry(topology: TopologyValidatedMesh) -> Result<ValidatedGeometry, 
             }
         } else {
             let owner = topology.mesh.owner[face] as usize;
-            let direction = sub(face_centers[face], cell_centers[owner]);
+            let direction = subtract3(face_centers[face], cell_centers[owner]);
             if dot(face_area_vectors[face], direction) <= 0.0 {
                 return Err(GeometryError::new(format!(
                     "boundary face {face} has invalid orientation: area vector must point out of owner cell"
@@ -410,8 +369,8 @@ fn polygon_area_vector(nodes: &NodeCoords, face_nodes: &[u32]) -> [f64; 3] {
     let origin = node_position(nodes, face_nodes[0]);
     let mut area = [0.0; 3];
     for index in 1..face_nodes.len() - 1 {
-        let a = sub(node_position(nodes, face_nodes[index]), origin);
-        let b = sub(node_position(nodes, face_nodes[index + 1]), origin);
+        let a = subtract3(node_position(nodes, face_nodes[index]), origin);
+        let b = subtract3(node_position(nodes, face_nodes[index + 1]), origin);
         area = add(area, cross(a, b));
     }
     scale(area, 0.5)
@@ -421,7 +380,8 @@ fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+/// Subtract two 3D vectors component-wise.
+pub fn subtract3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 

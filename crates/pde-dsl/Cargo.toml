@@ -10,3 +10,6 @@ workspace = true
 [dependencies]
 pde-macro = { path = "../pde-macro" }
 pde-model = { path = "../pde-model" }
+
+[dev-dependencies]
+test-support = { path = "../test-support" }

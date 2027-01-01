@@ -1,53 +1,15 @@
-use std::path::Path;
-
-use mesh_core::MeshData;
-use mesh_gen::{generate_hex_box, HexParams};
 use pde_model::{FieldDecl, FieldId, FieldKind, PdeModel};
 use solver::binding::{resolve_problem, BindingError, RegionBinding, RegionMatch, ResolvedProblem};
-use solver::case_config::{parse_case_config_str, BoundaryKind, CaseConfig};
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
-
-fn laplace_model() -> PdeModel {
-    PdeModel::new(
-        "laplace3d",
-        3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
-        vec![],
-        vec![],
-    )
-}
-
-fn cube_geometry(n: u32) -> ValidatedGeometry {
-    let mesh: MeshData =
-        generate_hex_box(&HexParams::cube(n)).expect("cube mesh generation must succeed");
-    let topology = MeshTopologyValidator::validate(mesh).expect("topology must be valid");
-    MeshGeometryBuilder::build(topology).expect("geometry must be valid")
-}
+use solver::case_config::{BoundaryKind, CaseConfig};
+use solver::mesh::ValidatedGeometry;
 
 fn config_with(boundaries: &str) -> CaseConfig {
-    let text = format!(
-        r#"
-schema_version = 1
-
-[mesh]
-path = "mesh.toml"
-
-{boundaries}
-
-[solver]
-method = "pcg"
-tolerance = 1e-12
-max_iterations = 100
-
-[output]
-vtk = "out.vtk"
-"#
-    );
-    parse_case_config_str(&text, Path::new("case")).expect("case config must parse")
+    test_support::parse_case_config(&test_support::case_config_text(
+        "mesh.toml",
+        boundaries,
+        "[solver]\nmethod = \"pcg\"\ntolerance = 1e-12\nmax_iterations = 100",
+        "out.vtk",
+    ))
 }
 
 const LEFT_AND_OTHER: &str = r#"
@@ -69,18 +31,14 @@ fn expect_binding_error(
     needle: &str,
 ) -> BindingError {
     let err = resolve_problem(model, config, geometry).expect_err("binding must fail");
-    let message = err.message().to_ascii_lowercase();
-    let needle = needle.to_ascii_lowercase();
-    assert!(message.contains(&needle), "message: {}", err.message());
-    assert!(format!("{err}").contains(err.message()));
-    err
+    test_support::assert_error_contains!(err, needle)
 }
 
 #[test]
 fn binds_named_region_and_matches_remaining_regions_with_other() {
-    let model = laplace_model();
+    let model = test_support::laplace_model();
     let config = config_with(LEFT_AND_OTHER);
-    let geometry = cube_geometry(1);
+    let geometry = test_support::cube_geometry(1);
     let expected_volume = geometry.total_volume;
 
     let resolved: ResolvedProblem = resolve_problem(model.clone(), config, geometry)
@@ -140,8 +98,12 @@ kind = "neumann"
 value = 0.0
 "#,
     );
-    let resolved = resolve_problem(laplace_model(), config, cube_geometry(1))
-        .expect("valid config must resolve");
+    let resolved = resolve_problem(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+    )
+    .expect("valid config must resolve");
     assert_eq!(resolved.region_bindings[0].matched_by, RegionMatch::Named);
     assert_eq!(resolved.region_bindings[0].value, 1.0);
     assert_eq!(resolved.region_bindings[1].matched_by, RegionMatch::Named);
@@ -153,41 +115,13 @@ value = 0.0
 
 #[test]
 fn resolves_when_every_mesh_region_has_a_named_condition() {
-    let config = config_with(
-        r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "U"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.bottom]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[boundaries.top]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[boundaries.back]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[boundaries.front]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#,
-    );
-    let resolved = resolve_problem(laplace_model(), config, cube_geometry(1))
-        .expect("all named regions must resolve");
+    let config = config_with(test_support::SIX_REGIONS_BOUNDARIES);
+    let resolved = resolve_problem(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+    )
+    .expect("all named regions must resolve");
     assert!(resolved
         .region_bindings
         .iter()
@@ -204,8 +138,12 @@ kind = "neumann"
 value = 0.0
 "#,
     );
-    let resolved = resolve_problem(laplace_model(), config, cube_geometry(1))
-        .expect("other catch-all must resolve all regions");
+    let resolved = resolve_problem(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+    )
+    .expect("other catch-all must resolve all regions");
     assert_eq!(resolved.region_bindings.len(), 6);
     assert!(resolved
         .region_bindings
@@ -246,7 +184,7 @@ kind = "neumann"
 value = 0.0
 "#,
     );
-    let resolved = resolve_problem(model, config, cube_geometry(1))
+    let resolved = resolve_problem(model, config, test_support::cube_geometry(1))
         .expect("boundary field lookup must resolve by name");
     assert_eq!(resolved.region_bindings[0].field, FieldId::new(1));
     assert_eq!(resolved.region_bindings[0].field_name, "T");
@@ -264,7 +202,12 @@ kind = "dirichlet"
 value = 1.0
 "#,
     );
-    let err = expect_binding_error(laplace_model(), config, cube_geometry(1), "missing");
+    let err = expect_binding_error(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+        "missing",
+    );
     assert!(
         err.message().contains("right"),
         "message: {}",
@@ -287,7 +230,12 @@ kind = "neumann"
 value = 0.0
 "#,
     );
-    let err = expect_binding_error(laplace_model(), config, cube_geometry(1), "unknown");
+    let err = expect_binding_error(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+        "unknown",
+    );
     assert!(err.message().contains("topp"), "message: {}", err.message());
 }
 
@@ -306,7 +254,12 @@ kind = "neumann"
 value = 0.0
 "#,
     );
-    let err = expect_binding_error(laplace_model(), config, cube_geometry(1), "undeclared");
+    let err = expect_binding_error(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+        "undeclared",
+    );
     assert!(err.message().contains('V'), "message: {}", err.message());
 }
 
@@ -325,7 +278,12 @@ kind = "neumann"
 value = 0.0
 "#,
     );
-    let err = expect_binding_error(laplace_model(), config, cube_geometry(1), "undeclared");
+    let err = expect_binding_error(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+        "undeclared",
+    );
     assert!(
         err.message().contains("missing"),
         "message: {}",
@@ -343,8 +301,12 @@ kind = "dirichlet"
 value = 1.0
 "#,
     );
-    let err = resolve_problem(laplace_model(), config, cube_geometry(1))
-        .expect_err("binding error expected");
+    let err = resolve_problem(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+    )
+    .expect_err("binding error expected");
     assert!(!err.message().is_empty());
 
     fn assert_std_error<T: std::error::Error>() {}

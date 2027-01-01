@@ -10,9 +10,11 @@ workspace = true
 [dependencies]
 pde-model.workspace = true
 mesh-core.workspace = true
+error-macros = { path = "../error-macros" }
 solver = { path = "../solver" }
 linalg = { path = "../linalg" }
 fvm-kernels = { path = "../fvm-kernels" }
 
 [dev-dependencies]
 mesh-gen.workspace = true
+test-support = { path = "../test-support" }

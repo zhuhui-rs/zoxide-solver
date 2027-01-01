@@ -1,11 +1,5 @@
 use linalg::{norm, solve_pcg, BlockCsrMatrix, BlockCsrPattern, LinAlgError, PcgOptions};
 
-fn spd_matrix() -> BlockCsrMatrix {
-    let pattern = BlockCsrPattern::from_symmetric_edges(3, &[(0, 1), (1, 2)]).expect("pattern");
-    BlockCsrMatrix::with_values(pattern, vec![4.0, -1.0, -1.0, 4.0, -1.0, -1.0, 4.0])
-        .expect("matrix")
-}
-
 fn expect_pcg_error(
     matrix: &BlockCsrMatrix,
     rhs: &[f64],
@@ -14,16 +8,12 @@ fn expect_pcg_error(
     needle: &str,
 ) -> LinAlgError {
     let err = solve_pcg(matrix, rhs, initial, options).expect_err("PCG must fail");
-    let message = err.message().to_ascii_lowercase();
-    let needle = needle.to_ascii_lowercase();
-    assert!(message.contains(&needle), "message: {}", err.message());
-    assert!(format!("{err}").contains(err.message()));
-    err
+    test_support::assert_error_contains!(err, needle)
 }
 
 #[test]
 fn pcg_solves_spd_system_and_records_residual_history() {
-    let matrix = spd_matrix();
+    let matrix = test_support::spd_matrix();
     let rhs = [2.0, 4.0, 10.0];
     let result =
         solve_pcg(&matrix, &rhs, None, PcgOptions::new(1e-12, 100)).expect("SPD system must solve");
@@ -44,7 +34,7 @@ fn pcg_solves_spd_system_and_records_residual_history() {
 
 #[test]
 fn pcg_accepts_exact_initial_guess_with_zero_iterations() {
-    let matrix = spd_matrix();
+    let matrix = test_support::spd_matrix();
     let rhs = [2.0, 4.0, 10.0];
     let exact = [1.0, 2.0, 3.0];
     let result = solve_pcg(&matrix, &rhs, Some(&exact), PcgOptions::new(1e-12, 100))
@@ -56,7 +46,7 @@ fn pcg_accepts_exact_initial_guess_with_zero_iterations() {
 
 #[test]
 fn pcg_reports_not_converged_at_iteration_limit() {
-    let matrix = spd_matrix();
+    let matrix = test_support::spd_matrix();
     let rhs = [2.0, 4.0, 10.0];
     let result = solve_pcg(&matrix, &rhs, None, PcgOptions::new(1e-30, 1))
         .expect("iteration limit is not a hard error");
@@ -67,7 +57,7 @@ fn pcg_reports_not_converged_at_iteration_limit() {
 
 #[test]
 fn pcg_rejects_invalid_options_and_shapes() {
-    let matrix = spd_matrix();
+    let matrix = test_support::spd_matrix();
     let rhs = [2.0, 4.0, 10.0];
 
     expect_pcg_error(&matrix, &rhs, None, PcgOptions::new(0.0, 10), "tolerance");

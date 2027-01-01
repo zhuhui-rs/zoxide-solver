@@ -1,6 +1,7 @@
 //! Jacobi-preconditioned BiCGStab solver for non-symmetric systems.
 
-use crate::{axpy, copy, dot, jacobi_apply, norm, scale, BlockCsrMatrix, LinAlgError};
+use crate::iterative::{dot_value, prepare_iterative_solve, DiagonalRequirement, IterativeSetup};
+use crate::{axpy, copy, jacobi_apply, norm, BlockCsrMatrix, LinAlgError};
 
 /// BiCGStab termination options.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,70 +37,23 @@ pub fn solve_bicgstab(
     initial_guess: Option<&[f64]>,
     options: BicgstabOptions,
 ) -> Result<BicgstabSolution, LinAlgError> {
-    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
-        return Err(LinAlgError::new(format!(
-            "invalid BiCGStab tolerance {}: must be finite and positive",
-            options.tolerance
-        )));
-    }
-    if options.max_iterations == 0 {
-        return Err(LinAlgError::new(
-            "invalid BiCGStab max_iterations: must be greater than 0",
-        ));
-    }
-    let n = matrix.pattern().n_rows();
-    if rhs.len() != n {
-        return Err(LinAlgError::new(format!(
-            "BiCGStab rhs length {} does not match n_rows {n}",
-            rhs.len()
-        )));
-    }
-    if let Some(guess) = initial_guess {
-        if guess.len() != n {
-            return Err(LinAlgError::new(format!(
-                "BiCGStab initial guess length {} does not match n_rows {n}",
-                guess.len()
-            )));
-        }
-    }
-
-    let mut diag_inv = vec![0.0; n];
-    for (row, diag_inv_slot) in diag_inv.iter_mut().enumerate() {
-        let Some(slot) = matrix.pattern().slot(row, row) else {
-            return Err(LinAlgError::new(format!(
-                "BiCGStab requires a diagonal entry for row {row}"
-            )));
-        };
-        let diagonal = matrix.values()[slot];
-        if !diagonal.is_finite() || diagonal == 0.0 {
-            return Err(LinAlgError::new(format!(
-                "BiCGStab requires nonzero diagonal entries: row {row} has {diagonal}"
-            )));
-        }
-        *diag_inv_slot = 1.0 / diagonal;
-    }
-
-    let mut x = match initial_guess {
-        Some(guess) => guess.to_vec(),
-        None => vec![0.0; n],
-    };
-    let threshold = options.tolerance * norm(rhs);
-    let mut r = vec![0.0; n];
-    let mut r_hat = vec![0.0; n];
-    let mut p = vec![0.0; n];
-    let mut ph = vec![0.0; n];
-    let mut v = vec![0.0; n];
-    let mut s = vec![0.0; n];
-    let mut sh = vec![0.0; n];
-    let mut t = vec![0.0; n];
-    let mut tmp = vec![0.0; n];
-
-    matrix.spmv(&x, &mut v)?;
-    scale(0..n, &v, -1.0, &mut tmp);
-    axpy(0..n, rhs, &tmp, &mut r, 1.0);
-    let mut residual_norm = norm(&r);
-    let mut residual_history = Vec::with_capacity(options.max_iterations + 1);
-    residual_history.push(residual_norm);
+    let IterativeSetup {
+        mut x,
+        diag_inv,
+        residual: mut r,
+        mut residual_norm,
+        mut residual_history,
+        threshold,
+    } = prepare_iterative_solve(
+        matrix,
+        rhs,
+        initial_guess,
+        options.tolerance,
+        options.max_iterations,
+        "BiCGStab",
+        DiagonalRequirement::NonZero,
+    )?;
+    let n = x.len();
     if residual_norm <= threshold {
         return Ok(BicgstabSolution {
             solution: x,
@@ -109,6 +63,15 @@ pub fn solve_bicgstab(
             converged: true,
         });
     }
+
+    let mut r_hat = vec![0.0; n];
+    let mut p = vec![0.0; n];
+    let mut ph = vec![0.0; n];
+    let mut v = vec![0.0; n];
+    let mut s = vec![0.0; n];
+    let mut sh = vec![0.0; n];
+    let mut t = vec![0.0; n];
+    let mut tmp = vec![0.0; n];
 
     copy(0..n, &r, &mut r_hat);
     let mut rho_prev = 1.0;
@@ -185,10 +148,4 @@ pub fn solve_bicgstab(
         residual_history,
         converged: false,
     })
-}
-
-fn dot_value(a: &[f64], b: &[f64]) -> f64 {
-    let mut sum = 0.0;
-    dot(0..a.len(), a, b, &mut sum);
-    sum
 }

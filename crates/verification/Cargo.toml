@@ -16,3 +16,4 @@ linalg = { path = "../linalg" }
 
 [dev-dependencies]
 mesh-gen.workspace = true
+test-support = { path = "../test-support" }

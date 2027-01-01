@@ -10,52 +10,10 @@ use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{braced, parenthesized, Ident, Lit, LitInt, LitStr, Token};
 
-/// Error produced while parsing or validating a pde! model definition.
-#[derive(Debug)]
-pub struct PdeError {
-    message: String,
-    span: Span,
-}
-
-impl PdeError {
-    fn new(span: Span, message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            span,
-        }
-    }
-
-    /// Human-readable diagnostic without location decoration.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
-    /// Source span associated with this error.
-    pub fn span(&self) -> Span {
-        self.span
-    }
-
-    /// Render the error as a Rust compile_error! token stream.
-    pub fn to_compile_error(&self) -> TokenStream {
-        syn::Error::new(self.span, self.message.clone()).to_compile_error()
-    }
-}
-
-impl std::fmt::Display for PdeError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for PdeError {}
-
-impl From<syn::Error> for PdeError {
-    fn from(error: syn::Error) -> Self {
-        Self {
-            message: error.to_string(),
-            span: error.span(),
-        }
-    }
+error_macros::define_span_error! {
+    /// Error produced while parsing or validating a pde! model definition.
+    #[derive(Debug)]
+    pub struct PdeError;
 }
 
 struct RawModel {
@@ -131,79 +89,70 @@ impl Parse for RawModel {
     }
 }
 
-fn parse_fields(input: ParseStream<'_>) -> syn::Result<Vec<FieldDecl>> {
+fn parse_typed_ident_list(
+    input: ParseStream<'_>,
+    expected_type: &str,
+    unsupported_type_message: impl Fn(&Ident) -> String,
+    duplicate_message: impl Fn(&str) -> String,
+) -> syn::Result<Vec<String>> {
     let content;
     braced!(content in input);
-    let mut fields: Vec<FieldDecl> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
 
     while !content.is_empty() {
         let name: Ident = content.parse()?;
         content.parse::<Token![:]>()?;
         let ty: Ident = content.parse()?;
-        if ty != "Scalar" {
-            return Err(syn::Error::new(
-                ty.span(),
-                format!("unsupported field type `{ty}`: only Scalar fields are supported"),
-            ));
+        if ty != expected_type {
+            return Err(syn::Error::new(ty.span(), unsupported_type_message(&ty)));
         }
         let name_text = name.to_string();
-        if fields.iter().any(|field| field.name == name_text) {
-            return Err(syn::Error::new(
-                name.span(),
-                format!("duplicate field `{name_text}`"),
-            ));
+        if names.iter().any(|existing| existing == &name_text) {
+            return Err(syn::Error::new(name.span(), duplicate_message(&name_text)));
         }
-        let id = FieldId::new(fields.len() as u32);
-        fields.push(FieldDecl {
-            id,
-            name: name_text,
-            kind: FieldKind::Scalar,
-        });
+        names.push(name_text);
         if !content.is_empty() {
             content.parse::<Token![,]>()?;
         }
     }
 
-    Ok(fields)
+    Ok(names)
+}
+
+fn parse_fields(input: ParseStream<'_>) -> syn::Result<Vec<FieldDecl>> {
+    let names = parse_typed_ident_list(
+        input,
+        "Scalar",
+        |ty| format!("unsupported field type `{ty}`: only Scalar fields are supported"),
+        |name| format!("duplicate field `{name}`"),
+    )?;
+    Ok(names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| FieldDecl {
+            id: FieldId::new(index as u32),
+            name,
+            kind: FieldKind::Scalar,
+        })
+        .collect())
 }
 
 fn parse_parameters(input: ParseStream<'_>) -> syn::Result<Vec<ParameterDecl>> {
-    let content;
-    braced!(content in input);
-    let mut parameters: Vec<ParameterDecl> = Vec::new();
-
-    while !content.is_empty() {
-        let name: Ident = content.parse()?;
-        content.parse::<Token![:]>()?;
-        let ty: Ident = content.parse()?;
-        if ty != "f64" {
-            return Err(syn::Error::new(
-                ty.span(),
-                format!("unsupported parameter type `{ty}`: only f64 parameters are supported"),
-            ));
-        }
-        let name_text = name.to_string();
-        if parameters
-            .iter()
-            .any(|parameter| parameter.name == name_text)
-        {
-            return Err(syn::Error::new(
-                name.span(),
-                format!("duplicate parameter `{name_text}`"),
-            ));
-        }
-        let id = ParamId::new(parameters.len() as u32);
-        parameters.push(ParameterDecl {
-            id,
-            name: name_text,
+    let names = parse_typed_ident_list(
+        input,
+        "f64",
+        |ty| format!("unsupported parameter type `{ty}`: only f64 parameters are supported"),
+        |name| format!("duplicate parameter `{name}`"),
+    )?;
+    Ok(names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| ParameterDecl {
+            id: ParamId::new(index as u32),
+            name,
             ty: ScalarType::F64,
-        });
-        if !content.is_empty() {
-            content.parse::<Token![,]>()?;
-        }
-    }
-
-    Ok(parameters)
+        })
+        .collect())
 }
 
 fn parse_equation_block(
@@ -451,7 +400,7 @@ fn operator_to_tokens(operator: OperatorId) -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pde_model::{Equation, FieldDecl, FieldId, FieldKind, ParamId, ParameterDecl, PdeModel};
+    use pde_model::{FieldId, ParamId};
 
     #[test]
     fn renders_every_expression_operator_and_parameter_decl() {
@@ -471,21 +420,7 @@ mod tests {
                 )),
             )),
         );
-        let model = PdeModel::new(
-            "render_all",
-            3,
-            vec![FieldDecl {
-                id: FieldId::new(0),
-                name: "U".to_owned(),
-                kind: FieldKind::Scalar,
-            }],
-            vec![ParameterDecl {
-                id: ParamId::new(0),
-                name: "c".to_owned(),
-                ty: ScalarType::F64,
-            }],
-            vec![Equation::new(expr)],
-        );
+        let model = test_support::model_with_parts("render_all", expr);
 
         let rendered = model_to_tokens(&model).to_string();
         assert!(rendered.contains("ParameterDecl"));
