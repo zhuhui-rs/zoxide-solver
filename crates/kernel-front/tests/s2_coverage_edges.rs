@@ -1,18 +1,7 @@
-use kernel_front::expand_kernel_str;
-use proc_macro2::TokenStream;
 use quote::quote;
 
-fn expand_item(input: &str) -> syn::ItemFn {
-    let tokens: TokenStream = expand_kernel_str(input).expect("kernel must expand");
-    syn::parse2(tokens).expect("expanded tokens must parse as a function")
-}
-
-fn expect_rejected(input: &str, needle: &str) {
-    let err = expand_kernel_str(input).expect_err("kernel must be rejected");
-    let message = err.message().to_ascii_lowercase();
-    let needle = needle.to_ascii_lowercase();
-    assert!(message.contains(&needle), "message: {}", err.message());
-}
+mod common;
+use common::{expand_item, expect_rejected};
 
 #[test]
 fn expands_mutable_local_assignment_and_parenthesized_index() {

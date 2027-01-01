@@ -1,6 +1,7 @@
 //! Jacobi-preconditioned conjugate gradient solver.
 
-use crate::{axpy, copy, dot, jacobi_apply, norm, scale, BlockCsrMatrix, LinAlgError};
+use crate::iterative::{dot_value, prepare_iterative_solve, DiagonalRequirement, IterativeSetup};
+use crate::{axpy, copy, jacobi_apply, norm, scale, BlockCsrMatrix, LinAlgError};
 
 /// PCG termination options.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,66 +37,23 @@ pub fn solve_pcg(
     initial_guess: Option<&[f64]>,
     options: PcgOptions,
 ) -> Result<PcgSolution, LinAlgError> {
-    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
-        return Err(LinAlgError::new(format!(
-            "invalid PCG tolerance {}: must be finite and positive",
-            options.tolerance
-        )));
-    }
-    if options.max_iterations == 0 {
-        return Err(LinAlgError::new(
-            "invalid PCG max_iterations: must be greater than 0",
-        ));
-    }
-    let n = matrix.pattern().n_rows();
-    if rhs.len() != n {
-        return Err(LinAlgError::new(format!(
-            "PCG rhs length {} does not match n_rows {n}",
-            rhs.len()
-        )));
-    }
-    if let Some(guess) = initial_guess {
-        if guess.len() != n {
-            return Err(LinAlgError::new(format!(
-                "PCG initial guess length {} does not match n_rows {n}",
-                guess.len()
-            )));
-        }
-    }
-
-    let mut diag_inv = vec![0.0; n];
-    for (row, diag_inv_slot) in diag_inv.iter_mut().enumerate() {
-        let Some(slot) = matrix.pattern().slot(row, row) else {
-            return Err(LinAlgError::new(format!(
-                "PCG requires a diagonal entry for row {row}"
-            )));
-        };
-        let diagonal = matrix.values()[slot];
-        if !diagonal.is_finite() || diagonal <= 0.0 {
-            return Err(LinAlgError::new(format!(
-                "PCG requires positive diagonal entries: row {row} has {diagonal}"
-            )));
-        }
-        *diag_inv_slot = 1.0 / diagonal;
-    }
-
-    let mut x = match initial_guess {
-        Some(guess) => guess.to_vec(),
-        None => vec![0.0; n],
-    };
-    let threshold = options.tolerance * norm(rhs);
-    let mut r = vec![0.0; n];
-    let mut z = vec![0.0; n];
-    let mut p = vec![0.0; n];
-    let mut ap = vec![0.0; n];
-    let mut tmp = vec![0.0; n];
-
-    matrix.spmv(&x, &mut ap)?;
-    scale(0..n, &ap, -1.0, &mut tmp);
-    axpy(0..n, rhs, &tmp, &mut r, 1.0);
-    let mut residual_norm = norm(&r);
-    let mut residual_history = Vec::with_capacity(options.max_iterations + 1);
-    residual_history.push(residual_norm);
+    let IterativeSetup {
+        mut x,
+        diag_inv,
+        residual: mut r,
+        mut residual_norm,
+        mut residual_history,
+        threshold,
+    } = prepare_iterative_solve(
+        matrix,
+        rhs,
+        initial_guess,
+        options.tolerance,
+        options.max_iterations,
+        "PCG",
+        DiagonalRequirement::Positive,
+    )?;
+    let n = x.len();
     let mut converged = residual_norm <= threshold;
     if converged {
         return Ok(PcgSolution {
@@ -106,6 +64,11 @@ pub fn solve_pcg(
             converged: true,
         });
     }
+
+    let mut z = vec![0.0; n];
+    let mut p = vec![0.0; n];
+    let mut ap = vec![0.0; n];
+    let mut tmp = vec![0.0; n];
 
     jacobi_apply(0..n, &diag_inv, &r, &mut z);
     copy(0..n, &z, &mut p);
@@ -155,10 +118,4 @@ pub fn solve_pcg(
         residual_history,
         converged,
     })
-}
-
-fn dot_value(a: &[f64], b: &[f64]) -> f64 {
-    let mut sum = 0.0;
-    dot(0..a.len(), a, b, &mut sum);
-    sum
 }

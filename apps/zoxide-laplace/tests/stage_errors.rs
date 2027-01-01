@@ -1,65 +1,12 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use mesh_core::MeshData;
 use mesh_gen::{generate_hex_box, HexParams};
 use mesh_toml::write_mesh_toml_file;
 use zoxide_laplace::run_laplace_case;
 
-fn unique_temp_dir(tag: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "zoxide-laplace-{tag}-{}-{unique}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
-fn valid_case_text() -> String {
-    r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "U"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[solver]
-method = "pcg"
-tolerance = 1e-12
-max_iterations = 1000
-
-[output]
-vtk = "out/laplace.vtk"
-"#
-    .to_owned()
-}
-
-fn write_case(dir: &Path, case_text: &str) -> PathBuf {
-    let mesh: MeshData = generate_hex_box(&HexParams::cube(2)).expect("mesh generation");
-    write_mesh_toml_file(dir.join("cube.toml"), &mesh).expect("write mesh");
-    let case_path = dir.join("case.toml");
-    fs::write(&case_path, case_text).expect("write case");
-    case_path
-}
+mod common;
+use common::{unique_temp_dir, valid_case_text, write_case, DEFAULT_SOLVER};
 
 #[test]
 fn runner_reports_geometry_binding_solve_and_vtk_stage_errors() {
@@ -72,7 +19,7 @@ fn runner_reports_geometry_binding_solve_and_vtk_stage_errors() {
     }
     write_mesh_toml_file(geometry_dir.join("cube.toml"), &mesh).expect("write mesh");
     let geometry_case = geometry_dir.join("case.toml");
-    fs::write(&geometry_case, valid_case_text()).expect("write case");
+    fs::write(&geometry_case, valid_case_text(DEFAULT_SOLVER)).expect("write case");
     let err = run_laplace_case(&geometry_case).expect_err("degenerate geometry must fail");
     assert!(
         err.message().to_ascii_lowercase().contains("geometry"),
@@ -83,7 +30,7 @@ fn runner_reports_geometry_binding_solve_and_vtk_stage_errors() {
 
     let binding_case = write_case(
         &dir,
-        &valid_case_text().replace("field = \"U\"", "field = \"V\""),
+        &valid_case_text(DEFAULT_SOLVER).replace("field = \"U\"", "field = \"V\""),
     );
     let err = run_laplace_case(&binding_case).expect_err("binding error must fail");
     assert!(
@@ -128,7 +75,7 @@ vtk = "out.vtk"
     fs::create_dir_all(dir.join("blocked")).expect("create blocked dir");
     let vtk_case = write_case(
         &dir,
-        &valid_case_text().replace("vtk = \"out/laplace.vtk\"", "vtk = \"blocked\""),
+        &valid_case_text(DEFAULT_SOLVER).replace("vtk = \"out/laplace.vtk\"", "vtk = \"blocked\""),
     );
     let err = run_laplace_case(&vtk_case).expect_err("vtk directory target must fail");
     assert!(

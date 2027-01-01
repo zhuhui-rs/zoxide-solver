@@ -24,6 +24,16 @@ fn options() -> BicgstabOptions {
     BicgstabOptions::new(1e-12, 100)
 }
 
+fn assert_solution_close(result: &linalg::BicgstabSolution, exact: [f64; 3]) {
+    for (index, expected) in exact.into_iter().enumerate() {
+        assert!(
+            (result.solution[index] - expected).abs() < 1e-9,
+            "component {index}: {} vs {expected}",
+            result.solution[index]
+        );
+    }
+}
+
 #[test]
 fn bicgstab_converges_on_nonsymmetric_matrix() {
     let matrix = nonsym_matrix();
@@ -35,13 +45,19 @@ fn bicgstab_converges_on_nonsymmetric_matrix() {
     assert_eq!(result.residual_history.len(), result.iterations + 1);
     assert!((result.residual_history[0] - linalg::norm(&rhs)).abs() < 1e-15);
     assert!(result.residual_norm <= 1e-12 * linalg::norm(&rhs));
-    for (index, expected) in exact.into_iter().enumerate() {
-        assert!(
-            (result.solution[index] - expected).abs() < 1e-9,
-            "component {index}: {} vs {expected}",
-            result.solution[index]
-        );
-    }
+    assert_solution_close(&result, exact);
+}
+
+#[test]
+fn bicgstab_converges_from_nonzero_inexact_initial_guess() {
+    let matrix = nonsym_matrix();
+    let exact = [1.0, 2.0, 3.0];
+    let rhs = rhs_for(&matrix, &exact);
+    let guess = [0.5, 1.5, 2.0];
+    let result = solve_bicgstab(&matrix, &rhs, Some(&guess), options()).expect("solve");
+    assert!(result.converged);
+    assert!(result.iterations > 0 && result.iterations <= 100);
+    assert_solution_close(&result, exact);
 }
 
 #[test]
@@ -185,6 +201,14 @@ fn bicgstab_breaks_down_when_residual_shadow_vanishes() {
         "message: {}",
         err.message()
     );
+}
+
+#[test]
+fn bicgstab_does_not_report_false_convergence_for_overflowing_rhs() {
+    let identity = test_support::identity_matrix(1);
+    let err = solve_bicgstab(&identity, &[1e200], None, BicgstabOptions::new(1e-12, 10))
+        .expect_err("overflowing rhs must not converge to the zero solution");
+    test_support::assert_error_contains!(err, "breakdown");
 }
 
 #[test]

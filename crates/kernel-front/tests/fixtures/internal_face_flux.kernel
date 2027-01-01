@@ -1,0 +1,13 @@
+fn internal_face_flux(
+    owner: &FaceField<usize>,
+    neighbour: &FaceField<usize>,
+    conductance: &FaceField<f64>,
+    phi: &CellField<f64>,
+    flux: &mut FaceField<f64>,
+) {
+    for f in internal_faces() {
+        let o: usize = owner[f];
+        let n: usize = neighbour[f];
+        flux[f] = conductance[f] * (phi[n] - phi[o]);
+    }
+}

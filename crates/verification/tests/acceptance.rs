@@ -6,89 +6,24 @@ use discretization_fvm::{
     FvmDiscretization,
 };
 use linalg::{norm, BlockCsrMatrix, BlockCsrPattern};
-use mesh_gen::{generate_hex_box, HexParams};
-use pde_model::{BinaryOp, Equation, FieldDecl, FieldId, FieldKind, OperatorId, PdeExpr, PdeModel};
-use solver::binding::{resolve_problem, ResolvedProblem};
-use solver::case_config::{parse_case_config_str, CaseConfig};
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
+use pde_model::{BinaryOp, Equation, FieldId, PdeModel};
+use solver::binding::ResolvedProblem;
+use solver::case_config::CaseConfig;
 use solver::steady::{
     SolutionStrategy, SolveError, SteadyLinearProblem, SteadyLinearSolve, SteadySolution,
 };
 
-fn laplace_model_with_field(field_name: &str) -> PdeModel {
-    let residual = PdeExpr::Binary(
-        BinaryOp::Sub,
-        Box::new(PdeExpr::Call(
-            OperatorId::Laplacian,
-            vec![PdeExpr::FieldRef(FieldId::new(0))],
-        )),
-        Box::new(PdeExpr::Const(0.0)),
-    );
-    PdeModel::new(
-        "laplace3d",
-        3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: field_name.to_owned(),
-            kind: FieldKind::Scalar,
-        }],
-        vec![],
-        vec![],
-        vec![Equation::new(residual)],
-    )
-}
-
 fn case_config(boundaries: &str) -> CaseConfig {
-    let text = format!(
-        r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-{boundaries}
-
-[solver]
-method = "pcg"
-tolerance = 1e-12
-max_iterations = 1000
-
-[output]
-vtk = "out.vtk"
-"#
-    );
-    parse_case_config_str(&text, Path::new("case")).expect("case config must parse")
+    test_support::parse_case_config(&test_support::case_config_text(
+        "cube.toml",
+        boundaries,
+        test_support::DEFAULT_SOLVER_BLOCK,
+        "out.vtk",
+    ))
 }
 
 fn standard_case() -> CaseConfig {
-    case_config(
-        r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "U"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#,
-    )
-}
-
-fn cube_geometry(n: u32) -> ValidatedGeometry {
-    let mesh = generate_hex_box(&HexParams::cube(n)).expect("mesh generation");
-    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
-    MeshGeometryBuilder::build(topology).expect("valid geometry")
-}
-
-fn resolve_cube(model: PdeModel, case: CaseConfig, n: u32) -> ResolvedProblem {
-    resolve_problem(model, case, cube_geometry(n)).expect("binding must succeed")
+    test_support::laplace_case()
 }
 
 fn max_linear_error(values: &[f64], centers: &[[f64; 3]], scale: f64) -> f64 {
@@ -102,7 +37,11 @@ fn max_linear_error(values: &[f64], centers: &[[f64; 3]], scale: f64) -> f64 {
 #[test]
 fn linear_patch_solution_is_exact_to_1e_10_deterministic_and_finite() {
     for n in [2, 4] {
-        let resolved = resolve_cube(laplace_model_with_field("U"), standard_case(), n);
+        let resolved = test_support::resolve_cube(
+            test_support::laplace_model_with_field("U"),
+            standard_case(),
+            n,
+        );
         let problem = FvmDiscretization
             .discretize(&resolved)
             .expect("FVM discretization must succeed");
@@ -161,7 +100,11 @@ kind = "neumann"
 value = 0.0
 "#,
     );
-    let resolved = resolve_cube(laplace_model_with_field("Phi"), renamed_field_case, 2);
+    let resolved = test_support::resolve_cube(
+        test_support::laplace_model_with_field("Phi"),
+        renamed_field_case,
+        2,
+    );
     let problem = FvmDiscretization
         .discretize(&resolved)
         .expect("renamed field model must discretize");
@@ -172,40 +115,12 @@ value = 0.0
     let max_error = max_linear_error(&solution.values, &resolved.geometry.cell_centers, 2.5);
     assert!(max_error <= 1e-10, "max error {max_error}");
 
-    let explicit_regions_case = case_config(
-        r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "U"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.bottom]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[boundaries.top]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[boundaries.back]
-field = "U"
-kind = "neumann"
-value = 0.0
-
-[boundaries.front]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#,
+    let explicit_regions_case = case_config(test_support::SIX_REGIONS_BOUNDARIES);
+    let resolved = test_support::resolve_cube(
+        test_support::laplace_model_with_field("U"),
+        explicit_regions_case,
+        2,
     );
-    let resolved = resolve_cube(laplace_model_with_field("U"), explicit_regions_case, 2);
     let problem = FvmDiscretization
         .discretize(&resolved)
         .expect("explicit regions must discretize");
@@ -221,23 +136,15 @@ fn unsupported_model_returns_structured_discretization_error() {
     let unsupported = PdeModel::new(
         "unsupported",
         3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
+        vec![test_support::scalar_field(0, "U")],
         vec![],
         vec![],
-        vec![Equation::new(PdeExpr::Binary(
+        vec![Equation::new(test_support::laplacian_residual_with(
             BinaryOp::Add,
-            Box::new(PdeExpr::Call(
-                OperatorId::Laplacian,
-                vec![PdeExpr::FieldRef(FieldId::new(0))],
-            )),
-            Box::new(PdeExpr::Const(1.0)),
+            1.0,
         ))],
     );
-    let resolved = resolve_cube(unsupported, standard_case(), 1);
+    let resolved = test_support::resolve_cube(unsupported, standard_case(), 1);
     let err = FvmDiscretization
         .discretize(&resolved)
         .expect_err("unsupported model must fail");
@@ -291,7 +198,11 @@ fn run_discretization<D: Discretization>(
 
 #[test]
 fn discretization_interface_accepts_real_and_test_double_implementations() {
-    let resolved = resolve_cube(laplace_model_with_field("U"), standard_case(), 2);
+    let resolved = test_support::resolve_cube(
+        test_support::laplace_model_with_field("U"),
+        standard_case(),
+        2,
+    );
     let real_capabilities = Discretization::capabilities(&FvmDiscretization);
     let double_capabilities = IdentityDiscretization.capabilities();
     assert_ne!(real_capabilities, double_capabilities);
@@ -334,7 +245,11 @@ fn run_strategy<S: SolutionStrategy, P: SteadyLinearProblem>(
 
 #[test]
 fn solution_strategy_interface_accepts_real_and_test_double_implementations() {
-    let resolved = resolve_cube(laplace_model_with_field("U"), standard_case(), 2);
+    let resolved = test_support::resolve_cube(
+        test_support::laplace_model_with_field("U"),
+        standard_case(),
+        2,
+    );
     let problem = FvmDiscretization
         .discretize(&resolved)
         .expect("discretization must succeed");

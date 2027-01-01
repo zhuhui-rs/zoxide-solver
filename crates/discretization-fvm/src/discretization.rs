@@ -1,7 +1,6 @@
 //! FVM discretization of the steady scalar Laplacian equation.
 
 use std::collections::HashMap;
-use std::fmt;
 
 use fvm_kernels::{
     assemble_convection_boundary_faces__first_order_upwind,
@@ -14,6 +13,7 @@ use linalg::{BlockCsrMatrix, BlockCsrPattern};
 use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, PdeModel, VectorId};
 use solver::binding::ResolvedProblem;
 use solver::case_config::{BoundaryKind, SolverConfig};
+use solver::mesh::subtract3;
 
 use crate::boundary::{BoundaryGroup, ColoredBoundaryGroup};
 
@@ -40,32 +40,12 @@ pub struct DiscreteProblem {
     pub solver: SolverConfig,
 }
 
-/// Structured discretization error.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscretizationError {
-    message: String,
+error_macros::define_message_error! {
+    /// Structured discretization error.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DiscretizationError;
+    fn new;
 }
-
-impl DiscretizationError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for DiscretizationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for DiscretizationError {}
 
 /// Common discretization contract for real implementations and test doubles.
 pub trait Discretization {
@@ -160,7 +140,7 @@ impl FvmDiscretization {
             let owner = mesh.owner[face] as usize;
             let neighbour = mesh.neighbour[face] as usize;
             let area = norm3(geometry.face_area_vectors[face]);
-            let distance = norm3(sub3(
+            let distance = norm3(subtract3(
                 geometry.cell_centers[neighbour],
                 geometry.cell_centers[owner],
             ));
@@ -197,7 +177,7 @@ impl FvmDiscretization {
                 let area = norm3(geometry.face_area_vectors[face]);
                 match binding.kind {
                     BoundaryKind::Dirichlet => {
-                        let distance = norm3(sub3(
+                        let distance = norm3(subtract3(
                             geometry.face_centers[face],
                             geometry.cell_centers[owner],
                         ));
@@ -539,10 +519,6 @@ impl GroupBuilder {
             coefficients: self.coefficients,
         }
     }
-}
-
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 fn norm3(vector: [f64; 3]) -> f64 {

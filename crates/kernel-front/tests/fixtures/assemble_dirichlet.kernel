@@ -1,0 +1,15 @@
+fn assemble_dirichlet(
+    owner: &FaceField<usize>,
+    conductance: &FaceField<f64>,
+    boundary_value: &FaceField<f64>,
+    diag_slot: &CellField<usize>,
+    values: &mut Matrix<f64>,
+    rhs: &mut CellField<f64>,
+) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        let g: f64 = conductance[f];
+        values[diag_slot[o]] += g;
+        rhs[o] += g * boundary_value[f];
+    }
+}

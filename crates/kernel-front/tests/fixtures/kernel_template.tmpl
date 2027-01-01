@@ -1,0 +1,12 @@
+
+fn NAME<SIGNATURE>(
+    phi: &FaceField<f64>,
+    owner: &FaceField<usize>,
+    neighbour: &FaceField<usize>,
+    field: &CellField<f64>,
+    flux: &mut FaceField<f64>,
+) {
+    for f in internal_faces() {
+        BODY
+    }
+}

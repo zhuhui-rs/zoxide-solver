@@ -1,7 +1,6 @@
 //! Binding between PDE model fields, CaseConfig boundary conditions and mesh regions.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 
 use pde_model::{FieldId, PdeModel};
 
@@ -37,32 +36,12 @@ pub struct ResolvedProblem {
     pub region_bindings: Vec<RegionBinding>,
 }
 
-/// Structured error produced while binding boundaries and model fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BindingError {
-    message: String,
+error_macros::define_message_error! {
+    /// Structured error produced while binding boundaries and model fields.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BindingError;
+    fn new;
 }
-
-impl BindingError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for BindingError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for BindingError {}
 
 /// Bind CaseConfig boundaries to mesh boundary regions and model field ids.
 pub fn resolve_problem(

@@ -1,0 +1,15 @@
+[package]
+name = "test-support"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+linalg = { path = "../linalg" }
+mesh-core.workspace = true
+mesh-gen.workspace = true
+pde-model.workspace = true
+solver = { path = "../solver" }

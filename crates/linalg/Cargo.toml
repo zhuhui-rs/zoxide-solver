@@ -9,3 +9,7 @@ workspace = true
 
 [dependencies]
 kernel-macros = { path = "../kernel-macros" }
+error-macros = { path = "../error-macros" }
+
+[dev-dependencies]
+test-support = { path = "../test-support" }

@@ -1,30 +1,4 @@
-use pde_model::{
-    BinaryOp, Equation, FieldDecl, FieldId, FieldKind, OperatorId, ParamId, ParameterDecl, PdeExpr,
-    PdeModel, ScalarType, UnaryOp,
-};
-
-fn laplace_model() -> PdeModel {
-    let residual = PdeExpr::Binary(
-        BinaryOp::Sub,
-        Box::new(PdeExpr::Call(
-            OperatorId::Laplacian,
-            vec![PdeExpr::FieldRef(FieldId::new(0))],
-        )),
-        Box::new(PdeExpr::Const(0.0)),
-    );
-    PdeModel::new(
-        "laplace3d",
-        3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
-        vec![],
-        vec![],
-        vec![Equation::new(residual)],
-    )
-}
+use pde_model::{BinaryOp, Equation, FieldId, OperatorId, ParamId, PdeExpr, PdeModel, UnaryOp};
 
 #[test]
 fn dumps_laplace_model_in_stable_equation_view_format() {
@@ -41,7 +15,7 @@ fn dumps_laplace_model_in_stable_equation_view_format() {
         "equations:\n",
         "  [0] residual = (laplacian(U#0) - 0.0)\n",
     );
-    assert_eq!(laplace_model().dump(), expected);
+    assert_eq!(test_support::laplace_model().dump(), expected);
 }
 
 #[test]
@@ -85,22 +59,7 @@ fn dumps_parameters_and_every_expression_variant() {
             )),
         )),
     );
-    let model = PdeModel::new(
-        "all_variants",
-        3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
-        vec![],
-        vec![ParameterDecl {
-            id: ParamId::new(0),
-            name: "c".to_owned(),
-            ty: ScalarType::F64,
-        }],
-        vec![Equation::new(residual)],
-    );
+    let model = test_support::model_with_parts("all_variants", residual);
 
     let dump = model.dump();
     assert!(dump.contains("  #0 c: f64\n"), "dump: {dump}");

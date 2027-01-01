@@ -3,32 +3,6 @@ use pde_model::{
     PdeModel, ScalarType, UnaryOp, PDE_MODEL_SCHEMA_VERSION,
 };
 
-fn sample_model() -> PdeModel {
-    PdeModel::new(
-        "laplace3d",
-        3,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }],
-        vec![],
-        vec![ParameterDecl {
-            id: ParamId::new(0),
-            name: "c".to_owned(),
-            ty: ScalarType::F64,
-        }],
-        vec![Equation::new(PdeExpr::Binary(
-            BinaryOp::Sub,
-            Box::new(PdeExpr::Call(
-                OperatorId::Laplacian,
-                vec![PdeExpr::FieldRef(FieldId::new(0))],
-            )),
-            Box::new(PdeExpr::Const(0.0)),
-        ))],
-    )
-}
-
 #[test]
 fn schema_version_constant_is_one() {
     assert_eq!(PDE_MODEL_SCHEMA_VERSION, 2);
@@ -49,37 +23,16 @@ fn ids_expose_index_and_support_value_semantics() {
 
 #[test]
 fn pde_model_constructor_fills_schema_version_and_preserves_parts() {
-    let model = sample_model();
+    let model = test_support::sample_model();
     assert_eq!(model.name, "laplace3d");
     assert_eq!(model.dimension, 3);
     assert_eq!(model.schema_version, PDE_MODEL_SCHEMA_VERSION);
-    assert_eq!(
-        model.fields,
-        vec![FieldDecl {
-            id: FieldId::new(0),
-            name: "U".to_owned(),
-            kind: FieldKind::Scalar,
-        }]
-    );
-    assert_eq!(
-        model.parameters,
-        vec![ParameterDecl {
-            id: ParamId::new(0),
-            name: "c".to_owned(),
-            ty: ScalarType::F64,
-        }]
-    );
+    assert_eq!(model.fields, vec![test_support::scalar_field(0, "U")]);
+    assert_eq!(model.parameters, vec![test_support::scalar_param(0, "c")]);
     assert_eq!(model.equations.len(), 1);
     assert_eq!(
         model.equations[0],
-        Equation::new(PdeExpr::Binary(
-            BinaryOp::Sub,
-            Box::new(PdeExpr::Call(
-                OperatorId::Laplacian,
-                vec![PdeExpr::FieldRef(FieldId::new(0))],
-            )),
-            Box::new(PdeExpr::Const(0.0)),
-        ))
+        Equation::new(test_support::laplace_residual(FieldId::new(0)))
     );
 }
 

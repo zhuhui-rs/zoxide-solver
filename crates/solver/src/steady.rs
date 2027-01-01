@@ -21,32 +21,12 @@ pub struct SteadySolution {
     pub converged: bool,
 }
 
-/// Structured error returned by the steady linear solve stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SolveError {
-    message: String,
+error_macros::define_message_error! {
+    /// Structured error returned by the steady linear solve stage.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SolveError;
+    pub(crate) fn new;
 }
-
-impl SolveError {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl std::fmt::Display for SolveError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for SolveError {}
 
 /// Solution strategy contract accepting a minimal steady linear problem.
 pub trait SolutionStrategy {

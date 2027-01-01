@@ -1,6 +1,8 @@
 use kernel_front::{expand_kernel, expand_kernel_str, expand_kernel_tokens, KernelError};
 use proc_macro2::TokenStream;
-use quote::quote;
+
+mod common;
+use common::{assert_block, assert_signature};
 
 const AXPY: &str = r#"
 fn axpy(
@@ -35,19 +37,14 @@ fn expands_axpy_to_expected_public_cpu_function() {
             alpha: f64
         )
     );
-    let sig = &item.sig;
-    assert_eq!(quote!(#sig).to_string(), quote!(#expected_sig).to_string());
+    assert_signature(&item, &expected_sig);
 
     let expected_block: syn::Block = syn::parse_quote!({
         for c in cells {
             out[c] = x[c] + alpha * y[c];
         }
     });
-    let block = &item.block;
-    assert_eq!(
-        quote!(#block).to_string(),
-        quote!(#expected_block).to_string()
-    );
+    assert_block(&item, &expected_block);
     assert_eq!(item.sig.inputs.len(), 5);
 }
 

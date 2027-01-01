@@ -1,34 +1,13 @@
 //! Fixed-pattern Block-CSR matrix storage with BS=1 scalar entries.
 
 use std::collections::BTreeSet;
-use std::fmt;
 
-/// Error type for linear algebra storage and kernel wrappers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinAlgError {
-    message: String,
+error_macros::define_message_error! {
+    /// Error type for linear algebra storage and kernel wrappers.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct LinAlgError;
+    pub(crate) fn new;
 }
-
-impl LinAlgError {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-
-    /// Human-readable diagnostic message.
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for LinAlgError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for LinAlgError {}
 
 /// Fixed CSR sparsity pattern for scalar BS=1 blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -6,3 +6,6 @@ publish = false
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
