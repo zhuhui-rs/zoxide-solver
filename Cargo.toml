@@ -16,6 +16,7 @@ members = [
     "crates/error-macros",
     "crates/test-support",
     "apps/zoxide-laplace",
+    "apps/zoxide-advection",
     "crates/verification",
 ]
 

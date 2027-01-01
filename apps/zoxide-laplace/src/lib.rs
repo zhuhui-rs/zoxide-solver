@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use discretization_fvm::FvmDiscretization;
 use solver::binding::resolve_problem;
-use solver::case_config::{parse_case_config_file, SolverMethod};
+use solver::case_config::parse_case_config_file;
 use solver::context::{Field, SolverContext};
 use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator};
 use solver::steady::SteadySolution;
@@ -32,12 +32,17 @@ error_macros::define_message_error! {
 
 /// Run the full laplace3d pipeline: case config -> mesh -> validation -> binding -> FVM -> solve -> VTK.
 pub fn run_laplace_case(case_path: impl AsRef<Path>) -> Result<RunReport, LaplacianRunError> {
+    run_case(case_path, pde_dsl::laplace3d())
+}
+
+/// Run the full pipeline for a given physics package model:
+/// case config -> mesh -> validation -> binding -> FVM -> linear solve -> VTK.
+pub fn run_case(
+    case_path: impl AsRef<Path>,
+    model: pde_model::PdeModel,
+) -> Result<RunReport, LaplacianRunError> {
     let config = parse_case_config_file(&case_path)
         .map_err(|err| LaplacianRunError::new(format!("case config: {}", err.message())))?;
-    let solver_label = match config.solver.method {
-        SolverMethod::Pcg => "PCG",
-        SolverMethod::Bicgstab => "BiCGStab",
-    };
     let mesh = mesh_toml::read_mesh_toml_file(&config.mesh.path).map_err(|err| {
         LaplacianRunError::new(format!("mesh file {}: {err}", config.mesh.path.display()))
     })?;
@@ -46,13 +51,12 @@ pub fn run_laplace_case(case_path: impl AsRef<Path>) -> Result<RunReport, Laplac
     let geometry = MeshGeometryBuilder::build(topology)
         .map_err(|err| LaplacianRunError::new(format!("mesh geometry: {}", err.message())))?;
 
-    let model = pde_dsl::laplace3d();
     let resolved = resolve_problem(model, config, geometry)
         .map_err(|err| LaplacianRunError::new(format!("binding: {}", err.message())))?;
     let vtk_path = resolved.config.output.vtk.clone();
     let problem = FvmDiscretization
         .discretize(&resolved)
-        .expect("discretization of laplace3d must succeed");
+        .map_err(|err| LaplacianRunError::new(format!("discretization: {}", err.message())))?;
 
     let field_id = problem.field_id;
     let field_name = problem.field_name.clone();
@@ -71,12 +75,16 @@ pub fn run_laplace_case(case_path: impl AsRef<Path>) -> Result<RunReport, Laplac
         .set_linear_system(problem.matrix, problem.rhs, problem.solver)
         .expect("discretized linear system matches context cell count");
 
+    let method_name = match resolved.config.solver.method {
+        solver::case_config::SolverMethod::Pcg => "pcg",
+        solver::case_config::SolverMethod::Bicgstab => "bicgstab",
+    };
     let solution = context
         .solve_steady()
         .map_err(|err| LaplacianRunError::new(format!("solve: {}", err.message())))?;
     if !solution.converged {
         return Err(LaplacianRunError::new(format!(
-            "{solver_label} did not converge after {} iterations (residual {:.3e})",
+            "linear solver {method_name} did not converge after {} iterations (residual {:.3e})",
             solution.iterations, solution.residual_norm
         )));
     }

@@ -5,9 +5,11 @@ fn dumps_laplace_model_in_stable_equation_view_format() {
     let expected = concat!(
         "name: laplace3d\n",
         "dimension: 3\n",
-        "schema_version: 1\n",
+        "schema_version: 2\n",
         "fields:\n",
         "  #0 U: Scalar\n",
+        "vectors:\n",
+        "  (none)\n",
         "parameters:\n",
         "  (none)\n",
         "equations:\n",
@@ -18,12 +20,14 @@ fn dumps_laplace_model_in_stable_equation_view_format() {
 
 #[test]
 fn dumps_empty_model_sections() {
-    let model = PdeModel::new("empty", 3, vec![], vec![], vec![]);
+    let model = PdeModel::new("empty", 3, vec![], vec![], vec![], vec![]);
     let expected = concat!(
         "name: empty\n",
         "dimension: 3\n",
-        "schema_version: 1\n",
+        "schema_version: 2\n",
         "fields:\n",
+        "  (none)\n",
+        "vectors:\n",
         "  (none)\n",
         "parameters:\n",
         "  (none)\n",
@@ -72,6 +76,7 @@ fn dump_multiple_equations_and_call_arguments() {
     let model = PdeModel::new(
         "multi",
         3,
+        vec![],
         vec![],
         vec![],
         vec![

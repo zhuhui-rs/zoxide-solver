@@ -170,6 +170,7 @@ fn resolves_field_ids_by_name() {
         ],
         vec![],
         vec![],
+        vec![],
     );
     let config = config_with(
         r#"

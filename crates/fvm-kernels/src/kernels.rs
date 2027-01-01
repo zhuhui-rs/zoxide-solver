@@ -88,3 +88,92 @@ fn relax_field(phi: &mut CellField<f64>, target: &CellField<f64>, omega: f64) {
         phi[c] = phi[c] + omega * (target[c] - phi[c]);
     }
 }
+
+#[kernel]
+fn mass_flux_internal_faces(
+    area_x: &FaceField<f64>,
+    area_y: &FaceField<f64>,
+    area_z: &FaceField<f64>,
+    phi: &mut FaceField<f64>,
+    ux: f64,
+    uy: f64,
+    uz: f64,
+) {
+    for f in internal_faces() {
+        phi[f] = ux * area_x[f] + uy * area_y[f] + uz * area_z[f];
+    }
+}
+
+#[kernel]
+fn mass_flux_boundary_faces(
+    area_x: &FaceField<f64>,
+    area_y: &FaceField<f64>,
+    area_z: &FaceField<f64>,
+    phi: &mut FaceField<f64>,
+    ux: f64,
+    uy: f64,
+    uz: f64,
+) {
+    for f in boundary_faces() {
+        phi[f] = ux * area_x[f] + uy * area_y[f] + uz * area_z[f];
+    }
+}
+
+#[kernel]
+fn assemble_convection_internal_faces<S: Interp>(
+    owner: &FaceField<usize>,
+    neighbour: &FaceField<usize>,
+    phi: &FaceField<f64>,
+    diag_slot: &CellField<usize>,
+    owner_offdiag_slot: &FaceField<usize>,
+    neighbour_offdiag_slot: &FaceField<usize>,
+    values: &mut Matrix<f64>,
+) {
+    for f in internal_faces() {
+        let o: usize = owner[f];
+        let n: usize = neighbour[f];
+        let p: f64 = phi[f];
+        let fp: f64 = S::face_value(p, p, 0.0);
+        let fn_: f64 = S::face_value(p, 0.0, p);
+        values[diag_slot[o]] += fp;
+        values[owner_offdiag_slot[f]] += fn_;
+        values[neighbour_offdiag_slot[f]] -= fp;
+        values[diag_slot[n]] -= fn_;
+    }
+}
+
+#[kernel]
+fn assemble_convection_boundary_faces<S: Interp>(
+    owner: &FaceField<usize>,
+    phi: &FaceField<f64>,
+    boundary_value: &FaceField<f64>,
+    diag_slot: &CellField<usize>,
+    values: &mut Matrix<f64>,
+    rhs: &mut CellField<f64>,
+) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        let p: f64 = phi[f];
+        let fp: f64 = S::face_value(p, p, 0.0);
+        let fn_: f64 = S::face_value(p, 0.0, p);
+        values[diag_slot[o]] += fp;
+        rhs[o] -= fn_ * boundary_value[f];
+    }
+}
+
+#[kernel]
+fn assemble_convection_neumann_boundary_faces<S: Interp>(
+    owner: &FaceField<usize>,
+    phi: &FaceField<f64>,
+    diag_slot: &CellField<usize>,
+    values: &mut Matrix<f64>,
+) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        let p: f64 = phi[f];
+        let fp: f64 = S::face_value(p, p, 0.0);
+        let fn_: f64 = S::face_value(p, 0.0, p);
+        let total: f64 = fp + fn_;
+        values[diag_slot[o]] += total;
+    }
+}

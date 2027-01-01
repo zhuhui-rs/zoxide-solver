@@ -138,6 +138,7 @@ fn unsupported_model_returns_structured_discretization_error() {
         3,
         vec![test_support::scalar_field(0, "U")],
         vec![],
+        vec![],
         vec![Equation::new(test_support::laplacian_residual_with(
             BinaryOp::Add,
             1.0,
@@ -161,6 +162,7 @@ impl Discretization for IdentityDiscretization {
         DiscretizationCapabilities {
             scalar: true,
             laplacian: false,
+            convection: false,
             dirichlet: false,
             neumann: false,
             steady: true,
@@ -305,6 +307,7 @@ fn production_crates_never_depend_on_mesh_gen_in_normal_dependencies() {
         "crates/discretization-fvm",
         "crates/walking-skeleton",
         "apps/zoxide-laplace",
+        "apps/zoxide-advection",
     ];
     for crate_dir in production_crates {
         let manifest = read_workspace_file(&format!("{crate_dir}/Cargo.toml"));

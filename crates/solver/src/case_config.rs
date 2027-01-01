@@ -16,6 +16,14 @@ pub struct CaseConfig {
     pub boundaries: BTreeMap<String, BoundaryConfig>,
     pub solver: SolverConfig,
     pub output: OutputConfig,
+    pub flow: Option<FlowConfig>,
+}
+
+/// Prescribed flow configuration for problems driven by a given velocity.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowConfig {
+    pub velocity: [f64; 3],
 }
 
 /// Mesh input configuration.
@@ -85,6 +93,7 @@ struct RawCaseConfig {
     boundaries: BTreeMap<String, BoundaryConfig>,
     solver: SolverConfig,
     output: RawOutputConfig,
+    flow: Option<FlowConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,6 +114,12 @@ impl CaseConfig {
         let mut output = String::new();
         output.push_str(&format!("schema_version = {}\n", self.schema_version));
         output.push_str(&format!("mesh.path = {}\n", self.mesh.path.display()));
+        if let Some(flow) = &self.flow {
+            output.push_str(&format!(
+                "flow.velocity = [{:?}, {:?}, {:?}]\n",
+                flow.velocity[0], flow.velocity[1], flow.velocity[2]
+            ));
+        }
         output.push_str("boundaries:\n");
         for (name, boundary) in &self.boundaries {
             output.push_str(&format!(
@@ -195,6 +210,14 @@ fn build_case_config(raw: RawCaseConfig, base_dir: &Path) -> Result<CaseConfig, 
             )));
         }
     }
+    if let Some(flow) = &raw.flow {
+        if !flow.velocity.iter().all(|component| component.is_finite()) {
+            return Err(CaseConfigError::new(format!(
+                "invalid flow velocity {:?}: components must be finite",
+                flow.velocity
+            )));
+        }
+    }
 
     Ok(CaseConfig {
         schema_version: raw.schema_version,
@@ -206,5 +229,6 @@ fn build_case_config(raw: RawCaseConfig, base_dir: &Path) -> Result<CaseConfig, 
         output: OutputConfig {
             vtk: base_dir.join(raw.output.vtk),
         },
+        flow: raw.flow,
     })
 }

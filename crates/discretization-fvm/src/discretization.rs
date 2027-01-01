@@ -3,10 +3,14 @@
 use std::collections::HashMap;
 
 use fvm_kernels::{
-    assemble_dirichlet_boundary, assemble_internal_faces, assemble_neumann_boundary,
+    assemble_convection_boundary_faces__first_order_upwind,
+    assemble_convection_internal_faces__first_order_upwind,
+    assemble_convection_neumann_boundary_faces__first_order_upwind, assemble_dirichlet_boundary,
+    assemble_internal_faces, assemble_neumann_boundary, mass_flux_boundary_faces,
+    mass_flux_internal_faces,
 };
 use linalg::{BlockCsrMatrix, BlockCsrPattern};
-use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, PdeModel};
+use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, PdeModel, VectorId};
 use solver::binding::ResolvedProblem;
 use solver::case_config::{BoundaryKind, SolverConfig};
 use solver::mesh::subtract3;
@@ -18,6 +22,7 @@ use crate::boundary::{BoundaryGroup, ColoredBoundaryGroup};
 pub struct DiscretizationCapabilities {
     pub scalar: bool,
     pub laplacian: bool,
+    pub convection: bool,
     pub dirichlet: bool,
     pub neumann: bool,
     pub steady: bool,
@@ -76,6 +81,7 @@ impl FvmDiscretization {
         DiscretizationCapabilities {
             scalar: true,
             laplacian: true,
+            convection: true,
             dirichlet: true,
             neumann: true,
             steady: true,
@@ -87,7 +93,8 @@ impl FvmDiscretization {
         &self,
         resolved: &ResolvedProblem,
     ) -> Result<DiscreteProblem, DiscretizationError> {
-        let (field_id, field_name) = lower_laplacian_field(&resolved.model)?;
+        let lowered = lower_model(&resolved.model)?;
+        let (field_id, field_name) = (lowered.field_id, lowered.field_name.clone());
         for binding in &resolved.region_bindings {
             if binding.field != field_id {
                 return Err(DiscretizationError::new(format!(
@@ -96,6 +103,14 @@ impl FvmDiscretization {
                 )));
             }
         }
+        let velocity = if lowered.convection.is_some() {
+            let flow = resolved.config.flow.ok_or_else(|| {
+                DiscretizationError::new("model requires [flow] velocity for the convection term")
+            })?;
+            Some(flow.velocity)
+        } else {
+            None
+        };
 
         let topology = &resolved.geometry.topology;
         let mesh = &topology.mesh;
@@ -131,7 +146,7 @@ impl FvmDiscretization {
             ));
             owner_internal.push(owner);
             neighbour_internal.push(neighbour);
-            conductance_internal.push(area / distance);
+            conductance_internal.push(area / distance * lowered.diffusion_gamma);
             owner_offdiag_slot.push(
                 pattern
                     .slot(owner, neighbour)
@@ -166,7 +181,12 @@ impl FvmDiscretization {
                             geometry.face_centers[face],
                             geometry.cell_centers[owner],
                         ));
-                        dirichlet.push(face, owner, binding.value, area / distance);
+                        dirichlet.push(
+                            face,
+                            owner,
+                            binding.value,
+                            area / distance * lowered.diffusion_gamma,
+                        );
                     }
                     BoundaryKind::Neumann => {
                         neumann.push(face, owner, binding.value, area);
@@ -218,6 +238,92 @@ impl FvmDiscretization {
             }
         }
 
+        if let Some(velocity) = velocity {
+            let [ux, uy, uz] = velocity;
+            let mut area_x = Vec::with_capacity(n_internal);
+            let mut area_y = Vec::with_capacity(n_internal);
+            let mut area_z = Vec::with_capacity(n_internal);
+            for face in 0..n_internal {
+                let area = geometry.face_area_vectors[face];
+                area_x.push(area[0]);
+                area_y.push(area[1]);
+                area_z.push(area[2]);
+            }
+            let mut phi_internal = vec![0.0; n_internal];
+            mass_flux_internal_faces(
+                0..n_internal,
+                &area_x,
+                &area_y,
+                &area_z,
+                &mut phi_internal,
+                ux,
+                uy,
+                uz,
+            );
+            assemble_convection_internal_faces__first_order_upwind(
+                0..n_internal,
+                &owner_internal,
+                &neighbour_internal,
+                &phi_internal,
+                &diag_slot,
+                &owner_offdiag_slot,
+                &neighbour_offdiag_slot,
+                &mut values,
+            );
+
+            let n_boundary = mesh.owner.len() - n_internal;
+            let mut area_x = Vec::with_capacity(n_boundary);
+            let mut area_y = Vec::with_capacity(n_boundary);
+            let mut area_z = Vec::with_capacity(n_boundary);
+            for face in n_internal..mesh.owner.len() {
+                let area = geometry.face_area_vectors[face];
+                area_x.push(area[0]);
+                area_y.push(area[1]);
+                area_z.push(area[2]);
+            }
+            let mut phi_boundary = vec![0.0; n_boundary];
+            mass_flux_boundary_faces(
+                0..n_boundary,
+                &area_x,
+                &area_y,
+                &area_z,
+                &mut phi_boundary,
+                ux,
+                uy,
+                uz,
+            );
+            for colored in &boundary_groups {
+                let group = &colored.group;
+                let phi_group: Vec<f64> = group
+                    .face_ids
+                    .iter()
+                    .map(|face| phi_boundary[face - n_internal])
+                    .collect();
+                match group.kind {
+                    BoundaryKind::Dirichlet => {
+                        assemble_convection_boundary_faces__first_order_upwind(
+                            0..group.face_ids.len(),
+                            &group.owner_cells,
+                            &phi_group,
+                            &group.values,
+                            &diag_slot,
+                            &mut values,
+                            &mut rhs,
+                        )
+                    }
+                    BoundaryKind::Neumann => {
+                        assemble_convection_neumann_boundary_faces__first_order_upwind(
+                            0..group.face_ids.len(),
+                            &group.owner_cells,
+                            &phi_group,
+                            &diag_slot,
+                            &mut values,
+                        )
+                    }
+                }
+            }
+        }
+
         let matrix = BlockCsrMatrix::with_values(pattern, values)
             .expect("assembled values length matches pattern");
         Ok(DiscreteProblem {
@@ -246,7 +352,15 @@ impl solver::steady::SteadyLinearProblem for DiscreteProblem {
     }
 }
 
-fn lower_laplacian_field(model: &PdeModel) -> Result<(FieldId, String), DiscretizationError> {
+/// Result of lowering a PDE model into FVM-executable form.
+struct LoweredModel {
+    field_id: FieldId,
+    field_name: String,
+    diffusion_gamma: f64,
+    convection: Option<VectorId>,
+}
+
+fn lower_model(model: &PdeModel) -> Result<LoweredModel, DiscretizationError> {
     if model.dimension != 3 {
         return Err(unsupported_model(format!(
             "unsupported PDE dimension {}: only 3D is supported",
@@ -260,29 +374,108 @@ fn lower_laplacian_field(model: &PdeModel) -> Result<(FieldId, String), Discreti
         )));
     }
     let residual = &model.equations[0].residual;
-    let arguments = match residual {
-        PdeExpr::Call(OperatorId::Laplacian, arguments) => arguments.as_slice(),
-        PdeExpr::Binary(BinaryOp::Sub, left, right) if is_zero_const(right) => match &**left {
-            PdeExpr::Call(OperatorId::Laplacian, arguments) => arguments.as_slice(),
-            _ => return Err(unsupported_model("unsupported PDE equation")),
-        },
-        _ => return Err(unsupported_model("unsupported PDE equation")),
+    let body = match residual {
+        PdeExpr::Binary(BinaryOp::Sub, left, right) if is_zero_const(right) => &**left,
+        other => other,
     };
-    if arguments.len() != 1 {
-        return Err(unsupported_model(
-            "unsupported PDE equation: laplacian expects one field argument",
-        ));
+    // Pure diffusion: laplacian(field) = 0.
+    if let PdeExpr::Call(OperatorId::Laplacian, arguments) = body {
+        let field_id = single_field_argument(arguments)?;
+        return finish_lowered(model, field_id, 1.0, None);
     }
-    let PdeExpr::FieldRef(field_id) = &arguments[0] else {
-        return Err(unsupported_model("unsupported PDE equation"));
-    };
-    let Some(field) = model.fields.iter().find(|field| field.id == *field_id) else {
+    // Convection-diffusion: div(field, vector) - [gamma *] laplacian(field) = 0.
+    if let PdeExpr::Binary(BinaryOp::Sub, left, right) = body {
+        if let PdeExpr::Call(OperatorId::Div, arguments) = &**left {
+            let (field_id, vector_id) = div_arguments(model, arguments)?;
+            let (diffusion_field, gamma) = diffusion_term(right)?;
+            if diffusion_field != field_id {
+                return Err(unsupported_model(
+                    "unsupported PDE equation: convection and diffusion must use the same field",
+                ));
+            }
+            return finish_lowered(model, field_id, gamma, Some(vector_id));
+        }
+    }
+    Err(unsupported_model("unsupported PDE equation"))
+}
+
+fn finish_lowered(
+    model: &PdeModel,
+    field_id: FieldId,
+    gamma: f64,
+    convection: Option<VectorId>,
+) -> Result<LoweredModel, DiscretizationError> {
+    let Some(field) = model.fields.iter().find(|field| field.id == field_id) else {
         return Err(unsupported_model(format!(
             "PDE equation references undeclared field id {}",
             field_id.0
         )));
     };
-    Ok((field.id, field.name.clone()))
+    Ok(LoweredModel {
+        field_id: field.id,
+        field_name: field.name.clone(),
+        diffusion_gamma: gamma,
+        convection,
+    })
+}
+
+fn single_field_argument(arguments: &[PdeExpr]) -> Result<FieldId, DiscretizationError> {
+    if arguments.len() != 1 {
+        return Err(unsupported_model(
+            "unsupported PDE equation: laplacian expects one field argument",
+        ));
+    }
+    match &arguments[0] {
+        PdeExpr::FieldRef(field_id) => Ok(*field_id),
+        _ => Err(unsupported_model("unsupported PDE equation")),
+    }
+}
+
+fn div_arguments(
+    model: &PdeModel,
+    arguments: &[PdeExpr],
+) -> Result<(FieldId, VectorId), DiscretizationError> {
+    if arguments.len() != 2 {
+        return Err(unsupported_model(
+            "unsupported PDE equation: div expects field and vector arguments",
+        ));
+    }
+    match (&arguments[0], &arguments[1]) {
+        (PdeExpr::FieldRef(field_id), PdeExpr::VectorRef(vector_id)) => {
+            if !model.vectors.iter().any(|vector| vector.id == *vector_id) {
+                return Err(unsupported_model(format!(
+                    "PDE equation references undeclared vector id {}",
+                    vector_id.0
+                )));
+            }
+            Ok((*field_id, *vector_id))
+        }
+        _ => Err(unsupported_model("unsupported PDE equation")),
+    }
+}
+
+fn diffusion_term(expr: &PdeExpr) -> Result<(FieldId, f64), DiscretizationError> {
+    match expr {
+        PdeExpr::Call(OperatorId::Laplacian, arguments) => {
+            let field_id = single_field_argument(arguments)?;
+            Ok((field_id, 1.0))
+        }
+        PdeExpr::Binary(BinaryOp::Mul, coefficient, call) => {
+            let PdeExpr::Const(gamma) = **coefficient else {
+                return Err(unsupported_model(
+                    "unsupported PDE equation: diffusion coefficient must be a constant",
+                ));
+            };
+            if !gamma.is_finite() {
+                return Err(unsupported_model(
+                    "unsupported PDE equation: diffusion coefficient must be finite",
+                ));
+            }
+            let (field_id, inner) = diffusion_term(call)?;
+            Ok((field_id, gamma * inner))
+        }
+        _ => Err(unsupported_model("unsupported PDE equation")),
+    }
 }
 
 fn unsupported_model(message: impl Into<String>) -> DiscretizationError {

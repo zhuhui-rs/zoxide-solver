@@ -285,6 +285,7 @@ dependencies = [
  "linalg",
  "mesh-core",
  "mesh-gen",
+ "pde-dsl",
  "pde-model",
  "solver",
  "test-support",
@@ -305,6 +306,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
+name = "zoxide-advection"
+version = "0.1.0"
+dependencies = [
+ "mesh-core",
+ "mesh-gen",
+ "mesh-toml",
+ "pde-dsl",
+ "zoxide-laplace",
+]
+
+[[package]]
 name = "zoxide-laplace"
 version = "0.1.0"
 dependencies = [
@@ -314,6 +326,7 @@ dependencies = [
  "mesh-gen",
  "mesh-toml",
  "pde-dsl",
+ "pde-model",
  "solver",
  "test-support",
 ]

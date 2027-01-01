@@ -1,6 +1,6 @@
 //! Typed residual expression schema for PDE equations.
 
-use crate::ids::{FieldId, ParamId};
+use crate::ids::{FieldId, ParamId, VectorId};
 
 /// Unary operators representable in the minimal PDE expression schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,9 @@ pub enum BinaryOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorId {
     Laplacian,
+    /// Convective transport `div(field, vector)` of a scalar field by a
+    /// declared vector group.
+    Div,
 }
 
 /// Residual expression tree of a PDE equation.
@@ -29,6 +32,7 @@ pub enum PdeExpr {
     Const(f64),
     FieldRef(FieldId),
     ParamRef(ParamId),
+    VectorRef(VectorId),
     Unary(UnaryOp, Box<PdeExpr>),
     Binary(BinaryOp, Box<PdeExpr>, Box<PdeExpr>),
     Call(OperatorId, Vec<PdeExpr>),

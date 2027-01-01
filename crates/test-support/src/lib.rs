@@ -66,6 +66,7 @@ pub fn model_with_parts(name: &str, equation: PdeExpr) -> PdeModel {
         name,
         3,
         vec![scalar_field(0, "U")],
+        vec![],
         vec![scalar_param(0, "c")],
         vec![Equation::new(equation)],
     )
@@ -81,6 +82,7 @@ pub fn laplace_model_with_field(field_name: &str) -> PdeModel {
             name: field_name.to_owned(),
             kind: FieldKind::Scalar,
         }],
+        vec![],
         vec![],
         vec![Equation::new(laplace_residual(FieldId::new(0)))],
     )

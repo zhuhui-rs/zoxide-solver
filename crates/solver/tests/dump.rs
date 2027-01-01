@@ -26,3 +26,25 @@ fn dumps_case_config_with_resolved_paths_in_stable_format() {
     );
     assert_eq!(config.dump(), expected);
 }
+
+#[test]
+fn dumps_flow_velocity_when_present() {
+    let case = test_support::laplace_case_text();
+    let with_flow = case.replace(
+        "[solver]",
+        "[flow]
+velocity = [1.0, 0.5, 0.0]
+
+[solver]",
+    );
+    let base = Path::new("cases").join("laplace");
+    let config = parse_case_config_str(&with_flow, &base).expect("valid case config");
+    let dump = config.dump();
+    assert!(
+        dump.contains(
+            "flow.velocity = [1.0, 0.5, 0.0]
+"
+        ),
+        "dump: {dump}"
+    );
+}

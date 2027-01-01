@@ -36,10 +36,18 @@ fn rejects_non_numeric_literals_and_bare_terms() {
     let err = parse_pde_str(&header("laplacian(U) = true;")).expect_err("bool literal rejected");
     assert!(err.message().contains("unsupported constant"));
 
-    let err = parse_pde_str(&header("U = 0;")).expect_err("bare term rejected");
+    // Since S8's expression parser, a bare field reference is a valid term:
+    // `U = 0;` parses as the residual `U - 0`.
+    let model = parse_pde_str(&header("U = 0;")).expect("bare field term is accepted");
+    assert_eq!(model.equations.len(), 1);
+
+    let err = parse_pde_str(&header("= 0;")).expect_err("missing lhs rejected");
     assert!(err
         .message()
         .contains("unsupported equation expression term"));
+
+    let err = parse_pde_str(&header("unknown + 1 = 0;")).expect_err("undeclared rejected");
+    assert!(err.message().contains("undeclared"));
 }
 
 #[test]
