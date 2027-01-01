@@ -6,6 +6,18 @@ use fvm_kernels::{
     mass_flux_internal_faces,
 };
 
+const OWNER: [usize; 2] = [0, 1];
+const NEIGHBOUR: [usize; 2] = [1, 2];
+const PHI: [f64; 2] = [2.0, -3.0];
+const DIAG_SLOT: [usize; 3] = [0, 3, 6];
+const OWNER_OFFDIAG_SLOT: [usize; 2] = [1, 4];
+const NEIGHBOUR_OFFDIAG_SLOT: [usize; 2] = [2, 5];
+
+const BOUNDARY_OWNER: [usize; 2] = [0, 1];
+const BOUNDARY_PHI: [f64; 2] = [2.0, -3.0];
+const BOUNDARY_VALUE: [f64; 2] = [5.0, 7.0];
+const BOUNDARY_DIAG_SLOT: [usize; 2] = [0, 3];
+
 #[test]
 fn mass_flux_is_velocity_dot_area_vector() {
     let area_x = [1.0, 2.0];
@@ -22,22 +34,15 @@ fn mass_flux_is_velocity_dot_area_vector() {
 
 #[test]
 fn upwind_convection_scatters_by_flux_sign() {
-    let owner = [0usize, 1];
-    let neighbour = [1usize, 2];
-    let phi = [2.0, -3.0];
-    let diag_slot = [0usize, 3, 6];
-    let owner_offdiag_slot = [1usize, 4];
-    let neighbour_offdiag_slot = [2usize, 5];
     let mut values = [0.0; 7];
-
     assemble_convection_internal_faces__first_order_upwind(
         0..2,
-        &owner,
-        &neighbour,
-        &phi,
-        &diag_slot,
-        &owner_offdiag_slot,
-        &neighbour_offdiag_slot,
+        &OWNER,
+        &NEIGHBOUR,
+        &PHI,
+        &DIAG_SLOT,
+        &OWNER_OFFDIAG_SLOT,
+        &NEIGHBOUR_OFFDIAG_SLOT,
         &mut values,
     );
     // face0 (phi=2): A[0][0] += 2, A[1][0] -= 2.
@@ -47,22 +52,15 @@ fn upwind_convection_scatters_by_flux_sign() {
 
 #[test]
 fn central_convection_splits_flux_symmetrically() {
-    let owner = [0usize, 1];
-    let neighbour = [1usize, 2];
-    let phi = [2.0, -3.0];
-    let diag_slot = [0usize, 3, 6];
-    let owner_offdiag_slot = [1usize, 4];
-    let neighbour_offdiag_slot = [2usize, 5];
     let mut values = [0.0; 7];
-
     assemble_convection_internal_faces__central(
         0..2,
-        &owner,
-        &neighbour,
-        &phi,
-        &diag_slot,
-        &owner_offdiag_slot,
-        &neighbour_offdiag_slot,
+        &OWNER,
+        &NEIGHBOUR,
+        &PHI,
+        &DIAG_SLOT,
+        &OWNER_OFFDIAG_SLOT,
+        &NEIGHBOUR_OFFDIAG_SLOT,
         &mut values,
     );
     // Each coefficient is 0.5*phi with sign mirrored per row.
@@ -71,19 +69,14 @@ fn central_convection_splits_flux_symmetrically() {
 
 #[test]
 fn upwind_boundary_convection_outflows_implicitly_and_inflows_to_rhs() {
-    let owner = [0usize, 1];
-    let phi = [2.0, -3.0];
-    let boundary_value = [5.0, 7.0];
-    let diag_slot = [0usize, 3];
     let mut values = [0.0; 4];
     let mut rhs = [0.0; 2];
-
     assemble_convection_boundary_faces__first_order_upwind(
         0..2,
-        &owner,
-        &phi,
-        &boundary_value,
-        &diag_slot,
+        &BOUNDARY_OWNER,
+        &BOUNDARY_PHI,
+        &BOUNDARY_VALUE,
+        &BOUNDARY_DIAG_SLOT,
         &mut values,
         &mut rhs,
     );
@@ -94,19 +87,14 @@ fn upwind_boundary_convection_outflows_implicitly_and_inflows_to_rhs() {
 
 #[test]
 fn central_boundary_convention_uses_half_flux_both_sides() {
-    let owner = [0usize, 1];
-    let phi = [2.0, -3.0];
-    let boundary_value = [5.0, 7.0];
-    let diag_slot = [0usize, 3];
     let mut values = [0.0; 4];
     let mut rhs = [0.0; 2];
-
     assemble_convection_boundary_faces__central(
         0..2,
-        &owner,
-        &phi,
-        &boundary_value,
-        &diag_slot,
+        &BOUNDARY_OWNER,
+        &BOUNDARY_PHI,
+        &BOUNDARY_VALUE,
+        &BOUNDARY_DIAG_SLOT,
         &mut values,
         &mut rhs,
     );

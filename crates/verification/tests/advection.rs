@@ -3,15 +3,12 @@
 //! Case: uniform velocity (1,0,0), gamma = 0.1, L = 1 (Pe = 10). Analytic
 //! solution T(x) = (exp(Pe*x) - 1) / (exp(Pe) - 1) with T(0)=0, T(1)=1.
 
-use std::path::Path;
-
 use discretization_fvm::FvmDiscretization;
-use mesh_gen::{generate_hex_box, HexParams};
 use pde_dsl::advection_diffusion;
 use pde_model::PdeModel;
 use solver::binding::{resolve_problem, ResolvedProblem};
-use solver::case_config::{parse_case_config_str, CaseConfig};
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
+use solver::case_config::CaseConfig;
+use solver::mesh::{subtract3, ValidatedGeometry};
 use solver::steady::{SteadyLinearSolve, SteadySolution};
 
 const PE: f64 = 10.0;
@@ -24,62 +21,26 @@ fn norm3(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn advection_case() -> CaseConfig {
-    let text = r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-[flow]
-velocity = [1.0, 0.0, 0.0]
-
-[boundaries.left]
-field = "T"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.right]
+const REVERSED_BOUNDARIES: &str = r#"[boundaries.right]
 field = "T"
 kind = "dirichlet"
 value = 1.0
 
-[boundaries.other]
+[boundaries.left]
 field = "T"
 kind = "neumann"
 value = 0.0
 
-[solver]
-method = "bicgstab"
-tolerance = 1e-12
-max_iterations = 1000
+[boundaries.other]
+field = "T"
+kind = "neumann"
+value = 0.0"#;
 
-[output]
-vtk = "out.vtk"
-"#;
-    parse_case_config_str(text, Path::new("case")).expect("valid case config")
-}
-
-fn box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
-    let params = HexParams {
-        origin: [0.0; 3],
-        lengths: [1.0; 3],
-        cells,
-    };
-    let mesh = generate_hex_box(&params).expect("box mesh generation");
-    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
-    MeshGeometryBuilder::build(topology).expect("valid geometry")
-}
-
-fn solve_advection(nx: u32) -> (SteadySolution, ValidatedGeometry) {
+fn solve_case(case: CaseConfig, cells: [u32; 3]) -> (SteadySolution, ValidatedGeometry) {
     let resolved: ResolvedProblem = resolve_problem(
         advection_diffusion() as PdeModel,
-        advection_case(),
-        box_geometry([nx, 2, 2]),
+        case,
+        test_support::box_geometry(cells),
     )
     .expect("binding must succeed");
     let problem = FvmDiscretization
@@ -90,6 +51,10 @@ fn solve_advection(nx: u32) -> (SteadySolution, ValidatedGeometry) {
         .expect("advection must solve");
     assert!(solution.converged, "BiCGStab must converge");
     (solution, resolved.geometry)
+}
+
+fn solve_advection(nx: u32) -> (SteadySolution, ValidatedGeometry) {
+    solve_case(test_support::advection_case(true), [nx, 2, 2])
 }
 
 fn l2_error(values: &[f64], centers: &[[f64; 3]]) -> f64 {
@@ -150,7 +115,7 @@ fn advection_acceptance_l2_order_conservation_determinism() {
                     let t_face = if phi > 0.0 { t_cell } else { boundary_value };
                     let convective = phi * t_face;
                     let area = norm3(area_vector);
-                    let distance = norm3(sub3(
+                    let distance = norm3(subtract3(
                         geometry.face_centers[face],
                         geometry.cell_centers[owner],
                     ));
@@ -181,56 +146,9 @@ fn advection_acceptance_l2_order_conservation_determinism() {
 }
 
 fn solve_with_velocity(velocity: [f64; 3]) -> (SteadySolution, ValidatedGeometry) {
-    let text = format!(
-        r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-[flow]
-velocity = [{}, {}, {}]
-
-[boundaries.right]
-field = "T"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.left]
-field = "T"
-kind = "neumann"
-value = 0.0
-
-[boundaries.other]
-field = "T"
-kind = "neumann"
-value = 0.0
-
-[solver]
-method = "bicgstab"
-tolerance = 1e-12
-max_iterations = 1000
-
-[output]
-vtk = "out.vtk"
-"#,
-        velocity[0], velocity[1], velocity[2]
-    );
-    let case: CaseConfig = parse_case_config_str(&text, Path::new("case")).expect("case config");
-    let resolved = resolve_problem(
-        advection_diffusion() as PdeModel,
-        case,
-        box_geometry([4, 2, 2]),
-    )
-    .expect("binding must succeed");
-    let problem = FvmDiscretization
-        .discretize(&resolved)
-        .expect("advection must discretize");
-    let solution = SteadyLinearSolve
-        .solve(&problem)
-        .expect("advection must solve");
-    assert!(solution.converged);
-    (solution, resolved.geometry)
+    let text = test_support::advection_case_text(Some(velocity), REVERSED_BOUNDARIES, "out.vtk");
+    let case = test_support::parse_case_config(&text);
+    solve_case(case, [4, 2, 2])
 }
 
 #[test]

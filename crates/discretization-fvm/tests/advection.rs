@@ -1,118 +1,72 @@
-use std::path::Path;
-
 use discretization_fvm::{DiscretizationError, FvmDiscretization};
-use mesh_gen::{generate_hex_box, HexParams};
-use pde_model::{
-    BinaryOp, Equation, FieldDecl, FieldId, FieldKind, OperatorId, PdeExpr, PdeModel, VectorDecl,
-    VectorId,
-};
+use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, PdeModel, VectorId};
 use solver::binding::{resolve_problem, ResolvedProblem};
-use solver::case_config::{parse_case_config_str, CaseConfig};
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
 
-fn advection_model() -> PdeModel {
-    let field = |id: u32, name: &str| FieldDecl {
-        id: FieldId::new(id),
-        name: name.to_owned(),
-        kind: FieldKind::Scalar,
-    };
-    let residual = PdeExpr::Binary(
-        BinaryOp::Sub,
-        Box::new(PdeExpr::Binary(
-            BinaryOp::Sub,
-            Box::new(PdeExpr::Call(
-                OperatorId::Div,
-                vec![
-                    PdeExpr::FieldRef(FieldId::new(0)),
-                    PdeExpr::VectorRef(VectorId::new(0)),
-                ],
-            )),
-            Box::new(PdeExpr::Binary(
-                BinaryOp::Mul,
-                Box::new(PdeExpr::Const(0.1)),
-                Box::new(PdeExpr::Call(
-                    OperatorId::Laplacian,
-                    vec![PdeExpr::FieldRef(FieldId::new(0))],
-                )),
-            )),
-        )),
-        Box::new(PdeExpr::Const(0.0)),
-    );
-    PdeModel::new(
-        "advection_diffusion",
-        3,
-        vec![
-            field(0, "T"),
-            field(1, "Ux"),
-            field(2, "Uy"),
-            field(3, "Uz"),
-        ],
-        vec![VectorDecl {
-            id: VectorId::new(0),
-            name: "U".to_owned(),
-            components: vec![FieldId::new(1), FieldId::new(2), FieldId::new(3)],
-        }],
-        vec![],
-        vec![Equation::new(residual)],
-    )
-}
-
-fn advection_case(with_flow: bool) -> CaseConfig {
-    let flow = if with_flow {
-        "[flow]\nvelocity = [1.0, 0.0, 0.0]\n\n"
-    } else {
-        ""
-    };
-    let text = format!(
-        r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-{flow}[boundaries.left]
-field = "T"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.right]
+const UNIFORM_FLOW_BOUNDARIES: &str = r#"[boundaries.left]
 field = "T"
 kind = "dirichlet"
 value = 1.0
 
-[boundaries.other]
+[boundaries.right]
 field = "T"
 kind = "neumann"
 value = 0.0
 
-[solver]
-method = "bicgstab"
-tolerance = 1e-12
-max_iterations = 1000
+[boundaries.other]
+field = "T"
+kind = "neumann"
+value = 0.0"#;
 
-[output]
-vtk = "out.vtk"
-"#
-    );
-    parse_case_config_str(&text, Path::new("case")).expect("valid case config")
+fn laplacian_of(field: FieldId) -> PdeExpr {
+    PdeExpr::Call(OperatorId::Laplacian, vec![PdeExpr::FieldRef(field)])
 }
 
-fn box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
-    let params = HexParams {
-        origin: [0.0; 3],
-        lengths: [1.0; 3],
-        cells,
-    };
-    let mesh = generate_hex_box(&params).expect("box mesh generation");
-    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
-    MeshGeometryBuilder::build(topology).expect("valid geometry")
+fn div_call(arguments: Vec<PdeExpr>) -> PdeExpr {
+    PdeExpr::Call(OperatorId::Div, arguments)
+}
+
+fn advection_residual_with_div(div: PdeExpr, diffusion: PdeExpr) -> PdeExpr {
+    PdeExpr::Binary(
+        BinaryOp::Sub,
+        Box::new(PdeExpr::Binary(
+            BinaryOp::Sub,
+            Box::new(div),
+            Box::new(diffusion),
+        )),
+        Box::new(PdeExpr::Const(0.0)),
+    )
+}
+
+fn advection_residual(diffusion: PdeExpr) -> PdeExpr {
+    advection_residual_with_div(
+        div_call(vec![
+            PdeExpr::FieldRef(FieldId::new(0)),
+            PdeExpr::VectorRef(VectorId::new(0)),
+        ]),
+        diffusion,
+    )
+}
+
+fn model_with_residual(residual: PdeExpr) -> PdeModel {
+    let mut model = test_support::advection_model();
+    model.equations[0].residual = residual;
+    model
+}
+
+fn resolved_with_residual(residual: PdeExpr) -> ResolvedProblem {
+    resolve_problem(
+        model_with_residual(residual),
+        test_support::advection_case(true),
+        test_support::box_geometry([2, 1, 1]),
+    )
+    .expect("binding must succeed")
 }
 
 fn resolved_advection(cells: [u32; 3], with_flow: bool) -> ResolvedProblem {
     resolve_problem(
-        advection_model(),
-        advection_case(with_flow),
-        box_geometry(cells),
+        test_support::advection_model(),
+        test_support::advection_case(with_flow),
+        test_support::box_geometry(cells),
     )
     .expect("binding must succeed")
 }
@@ -121,13 +75,7 @@ fn expect_error(resolved: &ResolvedProblem, needle: &str) -> DiscretizationError
     let err = FvmDiscretization
         .discretize(resolved)
         .expect_err("discretization must fail");
-    let message = err.message().to_ascii_lowercase();
-    assert!(
-        message.contains(&needle.to_ascii_lowercase()),
-        "message: {}",
-        err.message()
-    );
-    err
+    test_support::assert_error_contains!(err, needle)
 }
 
 #[test]
@@ -193,71 +141,35 @@ fn convection_requires_flow_velocity() {
 
 #[test]
 fn convection_rejects_undeclared_vector_reference() {
-    let mut model = advection_model();
+    let mut model = test_support::advection_model();
     model.vectors.clear();
-    let resolved = resolve_problem(model, advection_case(true), box_geometry([2, 1, 1]))
-        .expect("binding must succeed");
+    let resolved = resolve_problem(
+        model,
+        test_support::advection_case(true),
+        test_support::box_geometry([2, 1, 1]),
+    )
+    .expect("binding must succeed");
     expect_error(&resolved, "vector");
 }
 
 #[test]
 fn convection_and_diffusion_must_share_field() {
-    let mut model = advection_model();
-    // Swap the laplacian argument to a different declared field (Ux, id 1).
-    model.equations[0].residual = PdeExpr::Binary(
-        BinaryOp::Sub,
-        Box::new(PdeExpr::Binary(
-            BinaryOp::Sub,
-            Box::new(PdeExpr::Call(
-                OperatorId::Div,
-                vec![
-                    PdeExpr::FieldRef(FieldId::new(0)),
-                    PdeExpr::VectorRef(VectorId::new(0)),
-                ],
-            )),
-            Box::new(PdeExpr::Call(
-                OperatorId::Laplacian,
-                vec![PdeExpr::FieldRef(FieldId::new(1))],
-            )),
-        )),
-        Box::new(PdeExpr::Const(0.0)),
-    );
-    let resolved = resolve_problem(model, advection_case(true), box_geometry([2, 1, 1]))
-        .expect("binding must succeed");
+    let resolved = resolved_with_residual(advection_residual(laplacian_of(FieldId::new(1))));
     expect_error(&resolved, "same field");
 }
 
 #[test]
 fn nested_constant_multiplication_scales_diffusion() {
-    let mut model = advection_model();
-    model.equations[0].residual = PdeExpr::Binary(
-        BinaryOp::Sub,
+    let diffusion = PdeExpr::Binary(
+        BinaryOp::Mul,
+        Box::new(PdeExpr::Const(2.0)),
         Box::new(PdeExpr::Binary(
-            BinaryOp::Sub,
-            Box::new(PdeExpr::Call(
-                OperatorId::Div,
-                vec![
-                    PdeExpr::FieldRef(FieldId::new(0)),
-                    PdeExpr::VectorRef(VectorId::new(0)),
-                ],
-            )),
-            Box::new(PdeExpr::Binary(
-                BinaryOp::Mul,
-                Box::new(PdeExpr::Const(2.0)),
-                Box::new(PdeExpr::Binary(
-                    BinaryOp::Mul,
-                    Box::new(PdeExpr::Const(3.0)),
-                    Box::new(PdeExpr::Call(
-                        OperatorId::Laplacian,
-                        vec![PdeExpr::FieldRef(FieldId::new(0))],
-                    )),
-                )),
-            )),
+            BinaryOp::Mul,
+            Box::new(PdeExpr::Const(3.0)),
+            Box::new(laplacian_of(FieldId::new(0))),
         )),
-        Box::new(PdeExpr::Const(0.0)),
     );
-    let resolved = resolve_problem(model, advection_case(true), box_geometry([2, 1, 1]))
-        .expect("binding must succeed");
+    let resolved = resolved_with_residual(advection_residual(diffusion));
     let problem = FvmDiscretization
         .discretize(&resolved)
         .expect("nested multiplication must discretize");
@@ -277,41 +189,18 @@ fn nested_constant_multiplication_scales_diffusion() {
 #[test]
 fn normal_flow_through_neumann_boundary_preserves_uniform_solution() {
     use linalg::{solve_bicgstab, BicgstabOptions};
-    let text = r#"
-schema_version = 1
-
-[mesh]
-path = "cube.toml"
-
-[flow]
-velocity = [1.0, 0.0, 0.0]
-
-[boundaries.left]
-field = "T"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "T"
-kind = "neumann"
-value = 0.0
-
-[boundaries.other]
-field = "T"
-kind = "neumann"
-value = 0.0
-
-[solver]
-method = "bicgstab"
-tolerance = 1e-12
-max_iterations = 1000
-
-[output]
-vtk = "out.vtk"
-"#;
-    let case = parse_case_config_str(text, Path::new("case")).expect("valid case config");
-    let resolved = resolve_problem(advection_model(), case, box_geometry([2, 1, 1]))
-        .expect("binding must succeed");
+    let text = test_support::advection_case_text(
+        Some([1.0, 0.0, 0.0]),
+        UNIFORM_FLOW_BOUNDARIES,
+        "out.vtk",
+    );
+    let case = test_support::parse_case_config(&text);
+    let resolved = resolve_problem(
+        test_support::advection_model(),
+        case,
+        test_support::box_geometry([2, 1, 1]),
+    )
+    .expect("binding must succeed");
     let problem = FvmDiscretization.discretize(&resolved).expect("discretize");
     let solution = solve_bicgstab(
         &problem.matrix,
@@ -324,4 +213,50 @@ vtk = "out.vtk"
     for value in &solution.solution {
         assert!((value - 1.0).abs() < 1e-12, "value = {value}");
     }
+}
+
+#[test]
+fn rejects_div_with_wrong_arity() {
+    let div = div_call(vec![PdeExpr::FieldRef(FieldId::new(0))]);
+    let resolved = resolved_with_residual(advection_residual_with_div(
+        div,
+        laplacian_of(FieldId::new(0)),
+    ));
+    expect_error(&resolved, "div expects");
+}
+
+#[test]
+fn rejects_non_constant_diffusion_coefficient() {
+    let term = PdeExpr::Binary(
+        BinaryOp::Mul,
+        Box::new(PdeExpr::FieldRef(FieldId::new(1))),
+        Box::new(laplacian_of(FieldId::new(0))),
+    );
+    let resolved = resolved_with_residual(advection_residual(term));
+    expect_error(&resolved, "diffusion coefficient must be a constant");
+}
+
+#[test]
+fn rejects_non_finite_or_overflowing_diffusion_coefficients() {
+    for coefficient in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let term = PdeExpr::Binary(
+            BinaryOp::Mul,
+            Box::new(PdeExpr::Const(coefficient)),
+            Box::new(laplacian_of(FieldId::new(0))),
+        );
+        let resolved = resolved_with_residual(advection_residual(term));
+        expect_error(&resolved, "diffusion coefficient must be finite");
+    }
+
+    let nested_overflow = PdeExpr::Binary(
+        BinaryOp::Mul,
+        Box::new(PdeExpr::Const(1e308)),
+        Box::new(PdeExpr::Binary(
+            BinaryOp::Mul,
+            Box::new(PdeExpr::Const(1e308)),
+            Box::new(laplacian_of(FieldId::new(0))),
+        )),
+    );
+    let resolved = resolved_with_residual(advection_residual(nested_overflow));
+    expect_error(&resolved, "diffusion coefficient must be finite");
 }

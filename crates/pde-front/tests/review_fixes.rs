@@ -1,14 +1,7 @@
 use pde_front::parse_pde_str;
 
-fn expect_error(input: &str, needle: &str) {
-    let err = parse_pde_str(input).expect_err("model must be rejected");
-    let message = err.message().to_ascii_lowercase();
-    assert!(
-        message.contains(&needle.to_ascii_lowercase()),
-        "message: {}",
-        err.message()
-    );
-}
+mod common;
+use common::expect_parse_error as expect_error;
 
 #[test]
 fn rejects_duplicate_top_level_sections() {

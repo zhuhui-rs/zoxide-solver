@@ -19,3 +19,4 @@ zoxide-laplace = { path = "../zoxide-laplace" }
 mesh-core.workspace = true
 mesh-gen.workspace = true
 mesh-toml.workspace = true
+test-support = { path = "../../crates/test-support" }

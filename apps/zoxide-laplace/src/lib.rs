@@ -119,6 +119,33 @@ pub fn run_case(
     })
 }
 
+/// Shared command-line entry point for zoxide runner binaries.
+pub fn run_cli(
+    program: &str,
+    mut run: impl FnMut(&Path) -> Result<RunReport, LaplacianRunError>,
+) -> std::process::ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let Some(case_arg) = args.next() else {
+        eprintln!("usage: {program} <case.toml>");
+        return std::process::ExitCode::FAILURE;
+    };
+    if args.next().is_some() {
+        eprintln!("usage: {program} <case.toml>");
+        return std::process::ExitCode::FAILURE;
+    }
+    let case_path = PathBuf::from(case_arg);
+    match run(&case_path) {
+        Ok(report) => {
+            print_report(&report);
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 /// Print a deterministic residual/iteration log for a completed run.
 pub fn print_report(report: &RunReport) {
     println!("cells: {}", report.n_cells);
