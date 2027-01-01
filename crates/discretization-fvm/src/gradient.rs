@@ -22,7 +22,9 @@ error_macros::define_message_error! {
 /// A stencil whose neighbour displacements span only a plane (for example a
 /// one-cell-thick extruded 2D mesh) is rank-2: the in-plane gradient is solved
 /// in an orthonormal basis of the span, and the undetermined out-of-plane
-/// component is set to zero (minimum-norm solution). Rank-0/rank-1 stencils are
+/// component is set to zero (minimum-norm solution). Near-planar stencils with
+/// out-of-plane displacement ratios up to 1e-6 are projected the same way;
+/// stencils with larger out-of-plane deviation, or rank-0/rank-1 stencils, are
 /// rejected as singular.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WlsGradientGeometry {
@@ -211,6 +213,17 @@ fn planar_basis(neighbors: &[NeighborEntry]) -> Option<([f64; 3], [f64; 3])> {
 
 fn planar_coefficients(neighbors: &[NeighborEntry]) -> Option<Vec<(usize, [f64; 3])>> {
     let (u, v) = planar_basis(neighbors)?;
+    let normal = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    for &(_, d, _) in neighbors {
+        let d_sq = dot3(d, d);
+        if d_sq > 0.0 && dot3(d, normal).abs() > 1e-6 * d_sq.sqrt() {
+            return None;
+        }
+    }
     let mut coords: Vec<(usize, f64, f64, f64)> = Vec::with_capacity(neighbors.len());
     let mut m00 = 0.0;
     let mut m01 = 0.0;
@@ -272,5 +285,28 @@ mod tests {
             (2usize, [0.0, 1.0, 0.0], 1.0),
         ];
         assert!(planar_coefficients(&zero_and_single).is_none());
+    }
+
+    #[test]
+    fn planar_coefficients_projects_near_planar_and_rejects_non_planar_stencils() {
+        let near_planar = vec![
+            (1usize, [1.0, 0.0, 0.0], 1.0),
+            (2usize, [0.0, 1.0, 0.0], 1.0),
+            (3usize, [1.0, 0.0, 1.0e-9], 1.0),
+        ];
+        let coeffs = planar_coefficients(&near_planar).expect("near-planar stencil projects");
+        for (_, coeff) in coeffs {
+            assert_eq!(
+                coeff[2], 0.0,
+                "out-of-plane component must be projected to zero"
+            );
+        }
+
+        let non_planar = vec![
+            (1usize, [1.0, 0.0, 0.0], 1.0),
+            (2usize, [0.0, 1.0, 0.0], 1.0),
+            (3usize, [1.0, 0.0, 1.0e-3], 1.0),
+        ];
+        assert!(planar_coefficients(&non_planar).is_none());
     }
 }
