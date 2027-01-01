@@ -1,7 +1,7 @@
 //! Weighted least-squares (WLS) cell gradient for FVM.
 
 use fvm_kernels::wls_gradient;
-use solver::mesh::{subtract3, ValidatedGeometry};
+use solver::mesh::{dot3, subtract3, ValidatedGeometry};
 
 error_macros::define_message_error! {
     /// Structured error returned by WLS gradient geometry construction or evaluation.
@@ -177,9 +177,6 @@ fn singular_error(cell: usize) -> GradientError {
     ))
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 
 fn unit_vector(d: [f64; 3]) -> Option<[f64; 3]> {
     let norm_sq = dot3(d, d);

@@ -269,7 +269,7 @@ fn build_geometry(topology: TopologyValidatedMesh) -> Result<ValidatedGeometry, 
         let nodes = &topology.mesh.face_nodes[start..end];
         let center = average_node_position(&topology.mesh.nodes, nodes);
         let area_vector = polygon_area_vector(&topology.mesh.nodes, nodes);
-        let area_squared = dot(area_vector, area_vector);
+        let area_squared = dot3(area_vector, area_vector);
         if !area_squared.is_finite() || area_squared <= 0.0 {
             return Err(GeometryError::new(format!(
                 "face {face} has zero or non-finite area"
@@ -298,7 +298,7 @@ fn build_geometry(topology: TopologyValidatedMesh) -> Result<ValidatedGeometry, 
                 -1.0
             };
             let offset = subtract3(face_centers[face], *center);
-            divergence += sign * dot(offset, face_area_vectors[face]);
+            divergence += sign * dot3(offset, face_area_vectors[face]);
         }
         let volume = divergence / 3.0;
         if !volume.is_finite() || volume <= 0.0 {
@@ -314,7 +314,7 @@ fn build_geometry(topology: TopologyValidatedMesh) -> Result<ValidatedGeometry, 
             let owner = topology.mesh.owner[face] as usize;
             let neighbour = topology.mesh.neighbour[face] as usize;
             let direction = subtract3(cell_centers[neighbour], cell_centers[owner]);
-            if dot(face_area_vectors[face], direction) <= 0.0 {
+            if dot3(face_area_vectors[face], direction) <= 0.0 {
                 return Err(GeometryError::new(format!(
                     "internal face {face} has invalid orientation: area vector must point from owner to neighbour"
                 )));
@@ -322,7 +322,7 @@ fn build_geometry(topology: TopologyValidatedMesh) -> Result<ValidatedGeometry, 
         } else {
             let owner = topology.mesh.owner[face] as usize;
             let direction = subtract3(face_centers[face], cell_centers[owner]);
-            if dot(face_area_vectors[face], direction) <= 0.0 {
+            if dot3(face_area_vectors[face], direction) <= 0.0 {
                 return Err(GeometryError::new(format!(
                     "boundary face {face} has invalid orientation: area vector must point out of owner cell"
                 )));
@@ -395,7 +395,8 @@ fn scale(a: [f64; 3], factor: f64) -> [f64; 3] {
     [a[0] * factor, a[1] * factor, a[2] * factor]
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+/// Dot product of two 3D vectors.
+pub fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
