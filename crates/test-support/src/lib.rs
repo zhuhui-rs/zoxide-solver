@@ -220,6 +220,13 @@ pub fn resolved_laplace(n: u32) -> ResolvedProblem {
     resolve_cube(laplace_model(), laplace_case(), n)
 }
 
+/// Identity Block-CSR matrix with n scalar rows.
+pub fn identity_matrix(n: usize) -> BlockCsrMatrix {
+    let pattern = BlockCsrPattern::from_symmetric_edges(n, &[]).expect("identity pattern");
+    let values = vec![1.0; n];
+    BlockCsrMatrix::with_values(pattern, values).expect("identity matrix")
+}
+
 /// Standard 3x3 SPD tridiagonal matrix used by PCG and steady-solve tests.
 pub fn spd_matrix() -> BlockCsrMatrix {
     let pattern = BlockCsrPattern::from_symmetric_edges(3, &[(0, 1), (1, 2)]).expect("pattern");

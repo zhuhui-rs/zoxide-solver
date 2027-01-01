@@ -158,6 +158,19 @@ fn rejects_bad_owner_neighbour_and_cell_incidence() {
 }
 
 #[test]
+fn rejects_face_offsets_that_exceed_face_nodes_length() {
+    let mesh = MeshData {
+        nodes: test_support::tetra_nodes(),
+        face_offsets: vec![0, 10, 5],
+        face_nodes: vec![0, 1, 2, 0, 3],
+        owner: vec![0, 0],
+        neighbour: vec![],
+        boundaries: vec![],
+    };
+    expect_topology_error(mesh, "face_offsets");
+}
+
+#[test]
 fn rejects_non_manifold_open_mesh() {
     let mut mesh = cube(1);
     mesh.face_offsets.pop();

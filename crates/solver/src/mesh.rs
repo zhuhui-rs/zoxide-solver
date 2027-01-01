@@ -93,6 +93,12 @@ fn validate_topology(mesh: MeshData) -> Result<TopologyValidatedMesh, MeshValida
                 "face_offsets must be strictly increasing and each face must have at least 3 nodes (face {face})"
             )));
         }
+        if end > mesh.face_nodes.len() {
+            return Err(MeshValidationError::new(format!(
+                "face_offsets entry {end} exceeds face_nodes length {} (face {face})",
+                mesh.face_nodes.len()
+            )));
+        }
         for &node in &mesh.face_nodes[start..end] {
             if node as usize >= n_nodes {
                 return Err(MeshValidationError::new(format!(

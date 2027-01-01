@@ -188,6 +188,14 @@ fn bicgstab_breaks_down_when_residual_shadow_vanishes() {
 }
 
 #[test]
+fn bicgstab_does_not_report_false_convergence_for_overflowing_rhs() {
+    let identity = test_support::identity_matrix(1);
+    let err = solve_bicgstab(&identity, &[1e200], None, BicgstabOptions::new(1e-12, 10))
+        .expect_err("overflowing rhs must not converge to the zero solution");
+    test_support::assert_error_contains!(err, "breakdown");
+}
+
+#[test]
 fn bicgstab_breaks_down_on_non_finite_residual() {
     let matrix = nonsym_matrix();
     let err = solve_bicgstab(&matrix, &[f64::NAN, 2.0, 3.0], None, options())

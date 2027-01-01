@@ -109,6 +109,26 @@ max_iterations = 1
 }
 
 #[test]
+fn runner_reports_non_converged_bicgstab_by_method_name() {
+    let dir = unique_temp_dir("noconv-bicgstab");
+    let solver = r#"
+[solver]
+method = "bicgstab"
+tolerance = 1e-30
+max_iterations = 1
+"#;
+    let case_path = write_case(&dir, &valid_case_text(solver));
+    let err = run_laplace_case(&case_path).expect_err("non-converged run must fail");
+    assert!(
+        err.message().contains("BiCGStab"),
+        "message: {}",
+        err.message()
+    );
+    assert!(!err.message().contains("PCG"), "message: {}", err.message());
+    fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
 fn vtk_writer_reproduces_expected_ascii_and_rejects_length_mismatch() {
     let dir = unique_temp_dir("vtk");
     let path = dir.join("field.vtk");

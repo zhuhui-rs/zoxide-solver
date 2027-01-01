@@ -156,3 +156,18 @@ fn reduction_and_jacobi_kernels_match_reference() {
     jacobi_apply(0..3, &diag_inv, &rhs, &mut out);
     assert_eq!(out, [2.0, 8.0, 15.0]);
 }
+
+#[test]
+fn norm_is_overflow_and_underflow_safe() {
+    assert_eq!(norm(&[]), 0.0);
+    assert_eq!(norm(&[0.0, 0.0]), 0.0);
+    assert_eq!(norm(&[1e200]), 1e200);
+
+    let large = norm(&[3e200, 4e200]);
+    assert!(large.is_finite());
+    assert!((large - 5e200).abs() <= 1e-15 * 5e200);
+
+    let tiny = norm(&[1e-200, 0.0]);
+    assert!(tiny > 0.0);
+    assert!((tiny - 1e-200).abs() <= 1e-15 * 1e-200);
+}

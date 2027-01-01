@@ -93,7 +93,12 @@ pub(crate) fn prepare_iterative_solve(
     scale(0..n, &work, -1.0, &mut tmp);
     axpy(0..n, rhs, &tmp, &mut residual, 1.0);
     let residual_norm = norm(&residual);
-    let mut residual_history = Vec::with_capacity(max_iterations + 1);
+    if !threshold.is_finite() || !residual_norm.is_finite() {
+        return Err(LinAlgError::new(format!(
+            "{algorithm} breakdown: residual norm is not finite"
+        )));
+    }
+    let mut residual_history = Vec::with_capacity(max_iterations.min(1024) + 1);
     residual_history.push(residual_norm);
 
     Ok(IterativeSetup {

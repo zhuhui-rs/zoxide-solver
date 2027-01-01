@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use discretization_fvm::FvmDiscretization;
 use solver::binding::resolve_problem;
-use solver::case_config::parse_case_config_file;
+use solver::case_config::{parse_case_config_file, SolverMethod};
 use solver::context::{Field, SolverContext};
 use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator};
 use solver::steady::SteadySolution;
@@ -30,10 +30,14 @@ error_macros::define_message_error! {
     fn new;
 }
 
-/// Run the full laplace3d pipeline: case config -> mesh -> validation -> binding -> FVM -> PCG -> VTK.
+/// Run the full laplace3d pipeline: case config -> mesh -> validation -> binding -> FVM -> solve -> VTK.
 pub fn run_laplace_case(case_path: impl AsRef<Path>) -> Result<RunReport, LaplacianRunError> {
     let config = parse_case_config_file(&case_path)
         .map_err(|err| LaplacianRunError::new(format!("case config: {}", err.message())))?;
+    let solver_label = match config.solver.method {
+        SolverMethod::Pcg => "PCG",
+        SolverMethod::Bicgstab => "BiCGStab",
+    };
     let mesh = mesh_toml::read_mesh_toml_file(&config.mesh.path).map_err(|err| {
         LaplacianRunError::new(format!("mesh file {}: {err}", config.mesh.path.display()))
     })?;
@@ -72,7 +76,7 @@ pub fn run_laplace_case(case_path: impl AsRef<Path>) -> Result<RunReport, Laplac
         .map_err(|err| LaplacianRunError::new(format!("solve: {}", err.message())))?;
     if !solution.converged {
         return Err(LaplacianRunError::new(format!(
-            "PCG did not converge after {} iterations (residual {:.3e})",
+            "{solver_label} did not converge after {} iterations (residual {:.3e})",
             solution.iterations, solution.residual_norm
         )));
     }

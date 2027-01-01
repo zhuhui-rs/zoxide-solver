@@ -1030,6 +1030,7 @@ impl VisitMut for StrategyRewriter<'_> {
         if let Some(args) = strategy_call_args(expr, self.strategy) {
             let expanded = expand_strategy_call(self.kind, &args);
             *expr = syn::parse2(expanded).expect("strategy expansion must parse as an expression");
+            syn::visit_mut::visit_expr_mut(self, expr);
             return;
         }
         syn::visit_mut::visit_expr_mut(self, expr);

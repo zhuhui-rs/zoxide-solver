@@ -166,6 +166,21 @@ fn conv_body(call: &str) -> String {
 }
 
 #[test]
+fn recursively_expands_nested_strategy_calls() {
+    let source = kernel_source(
+        "k",
+        "<S: Interp>",
+        "let o: usize = owner[f];\n        let n: usize = neighbour[f];\n        let v: f64 = S::face_value(phi[f], S::face_value(phi[f], field[o], field[n]), field[n]);\n        flux[f] = phi[f] * v;",
+    );
+    let items = expand_items(&source);
+    assert_eq!(items.len(), 2);
+    for item in &items {
+        let text = quote::quote!(#item).to_string();
+        assert!(!text.contains("face_value"), "tokens: {text}");
+    }
+}
+
+#[test]
 fn rejects_wrong_arity_strategy_call() {
     let message = expect_error(&conv_body("S::face_value(phi[f], field[o])"));
     assert!(message.contains("3"), "message: {message}");
