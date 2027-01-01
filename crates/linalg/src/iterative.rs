@@ -85,7 +85,8 @@ pub(crate) fn prepare_iterative_solve(
         Some(guess) => guess.to_vec(),
         None => vec![0.0; n],
     };
-    let threshold = tolerance * norm(rhs);
+    let rhs_norm = norm(rhs);
+    let threshold = tolerance * rhs_norm;
     let mut residual = vec![0.0; n];
     let mut work = vec![0.0; n];
     let mut tmp = vec![0.0; n];
@@ -93,11 +94,16 @@ pub(crate) fn prepare_iterative_solve(
     scale(0..n, &work, -1.0, &mut tmp);
     axpy(0..n, rhs, &tmp, &mut residual, 1.0);
     let residual_norm = norm(&residual);
-    if !threshold.is_finite() || !residual_norm.is_finite() {
+    if !rhs_norm.is_finite() || !residual_norm.is_finite() {
         return Err(LinAlgError::new(format!(
-            "{algorithm} breakdown: residual norm is not finite"
+            "{algorithm} breakdown: rhs or residual norm is not finite"
         )));
     }
+    let threshold = if threshold.is_infinite() {
+        f64::MAX
+    } else {
+        threshold
+    };
     let mut residual_history = Vec::with_capacity(max_iterations.min(1024) + 1);
     residual_history.push(residual_norm);
 

@@ -170,4 +170,14 @@ fn norm_is_overflow_and_underflow_safe() {
     let tiny = norm(&[1e-200, 0.0]);
     assert!(tiny > 0.0);
     assert!((tiny - 1e-200).abs() <= 1e-15 * 1e-200);
+
+    let subnormal_square = norm(&[1e-160]);
+    assert!(
+        (subnormal_square - 1e-160).abs() <= 1e-15 * 1e-160,
+        "norm = {subnormal_square}"
+    );
+
+    assert!(norm(&[f64::NAN, 1.0]).is_nan());
+    assert_eq!(norm(&[f64::INFINITY]), f64::INFINITY);
+    assert_eq!(norm(&[f64::NEG_INFINITY, 1.0]), f64::INFINITY);
 }

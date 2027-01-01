@@ -20,7 +20,7 @@ pub fn norm(x: &[f64]) -> f64 {
     if sum_sq.is_nan() {
         return f64::NAN;
     }
-    if sum_sq.is_finite() && sum_sq > 0.0 {
+    if sum_sq.is_normal() {
         return sum_sq.sqrt();
     }
     let max = x.iter().fold(0.0_f64, |acc, &value| acc.max(value.abs()));

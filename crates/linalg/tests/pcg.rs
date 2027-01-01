@@ -144,6 +144,38 @@ fn pcg_accepts_max_iterations_with_exact_initial_guess() {
 }
 
 #[test]
+fn pcg_accepts_overflowing_threshold_when_residual_is_finite() {
+    let identity = test_support::identity_matrix(1);
+    let result = solve_pcg(
+        &identity,
+        &[1e308],
+        Some(&[1e308]),
+        PcgOptions::new(2.0, 10),
+    )
+    .expect("overflowing threshold with finite residual must not fail");
+    assert!(result.converged);
+    assert_eq!(result.iterations, 0);
+    assert_eq!(result.solution, [1e308]);
+}
+
+#[test]
+fn pcg_rejects_overflowing_rhs_norm_even_when_residual_is_finite() {
+    let identity = test_support::identity_matrix(2);
+    let err = solve_pcg(
+        &identity,
+        &[f64::MAX, f64::MAX],
+        Some(&[f64::MAX, 0.0]),
+        PcgOptions::new(1e-12, 10),
+    )
+    .expect_err("overflowing rhs norm must not be mistaken for convergence");
+    assert!(
+        err.message().to_ascii_lowercase().contains("breakdown"),
+        "message: {}",
+        err.message()
+    );
+}
+
+#[test]
 fn pcg_rejects_non_finite_residual() {
     let matrix = test_support::spd_matrix();
     let err = solve_pcg(
