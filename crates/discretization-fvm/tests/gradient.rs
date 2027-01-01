@@ -188,3 +188,16 @@ fn wls_gradient_quadratic_error_converges_first_order_on_orthogonal_and_sheared_
         "sheared error must be recorded truthfully: orth={orth_errors:?} sheared={sheared_errors:?}"
     );
 }
+
+#[test]
+fn wls_gradient_supports_rank_two_single_layer_meshes() {
+    // One-cell-thick extruded 2D meshes have coplanar neighbour vectors; the
+    // in-plane gradient is well defined and the out-of-plane component is 0.
+    let geometry = box_geometry([4, 4, 1]);
+    let wls = WlsGradientGeometry::build(&geometry).expect("rank-2 WLS geometry");
+    assert_gradient_matches(&geometry, &wls, [2.0, -0.5, 0.0]);
+
+    let sheared = sheared_box_geometry([4, 3, 1]);
+    let sheared_wls = WlsGradientGeometry::build(&sheared).expect("rank-2 sheared WLS geometry");
+    assert_gradient_matches(&sheared, &sheared_wls, [1.5, -2.0, 0.0]);
+}

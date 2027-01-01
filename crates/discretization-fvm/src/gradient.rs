@@ -18,6 +18,12 @@ error_macros::define_message_error! {
 /// `M = sum_i w_i d_i d_i^T`. The stored per-neighbour coefficients are
 /// `M^{-1} (w_i d_i)`, so the gradient is
 /// `sum_i coeff_i (phi_i - phi_c)`.
+///
+/// A stencil whose neighbour displacements span only a plane (for example a
+/// one-cell-thick extruded 2D mesh) is rank-2: the in-plane gradient is solved
+/// in an orthonormal basis of the span, and the undetermined out-of-plane
+/// component is set to zero (minimum-norm solution). Rank-0/rank-1 stencils are
+/// rejected as singular.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WlsGradientGeometry {
     /// Number of cells in the mesh.
@@ -94,25 +100,31 @@ impl WlsGradientGeometry {
             let det = m00 * (m11 * m22 - m12 * m12) - m01 * (m01 * m22 - m12 * m02)
                 + m02 * (m01 * m12 - m11 * m02);
             let trace = m00 + m11 + m22;
-            if !det.is_finite() || det.abs() <= 1e-12 * trace.powi(3) {
-                return Err(GradientError::new(format!(
-                    "cell {cell} has a singular weighted least-squares neighbour stencil"
-                )));
-            }
+            if det.is_finite() && det.abs() > 1e-12 * trace.powi(3) {
+                let inv_det = 1.0 / det;
+                let c00 = (m11 * m22 - m12 * m12) * inv_det;
+                let c01 = (m02 * m12 - m01 * m22) * inv_det;
+                let c02 = (m01 * m12 - m02 * m11) * inv_det;
+                let c11 = (m00 * m22 - m02 * m02) * inv_det;
+                let c12 = (m01 * m02 - m00 * m12) * inv_det;
+                let c22 = (m00 * m11 - m01 * m01) * inv_det;
 
-            let inv_det = 1.0 / det;
-            let c00 = (m11 * m22 - m12 * m12) * inv_det;
-            let c01 = (m02 * m12 - m01 * m22) * inv_det;
-            let c02 = (m01 * m12 - m02 * m11) * inv_det;
-            let c11 = (m00 * m22 - m02 * m02) * inv_det;
-            let c12 = (m01 * m02 - m00 * m12) * inv_det;
-            let c22 = (m00 * m11 - m01 * m01) * inv_det;
-
-            for (other, d, weight) in neighbors {
-                col_indices.push(other);
-                coeff_x.push((c00 * d[0] + c01 * d[1] + c02 * d[2]) * weight);
-                coeff_y.push((c01 * d[0] + c11 * d[1] + c12 * d[2]) * weight);
-                coeff_z.push((c02 * d[0] + c12 * d[1] + c22 * d[2]) * weight);
+                for (other, d, weight) in neighbors {
+                    col_indices.push(other);
+                    coeff_x.push((c00 * d[0] + c01 * d[1] + c02 * d[2]) * weight);
+                    coeff_y.push((c01 * d[0] + c11 * d[1] + c12 * d[2]) * weight);
+                    coeff_z.push((c02 * d[0] + c12 * d[1] + c22 * d[2]) * weight);
+                }
+            } else {
+                let Some(planar) = planar_coefficients(&neighbors) else {
+                    return Err(singular_error(cell));
+                };
+                for (other, coeff) in planar {
+                    col_indices.push(other);
+                    coeff_x.push(coeff[0]);
+                    coeff_y.push(coeff[1]);
+                    coeff_z.push(coeff[2]);
+                }
             }
         }
         row_offsets.push(col_indices.len());
@@ -152,5 +164,113 @@ impl WlsGradientGeometry {
             &mut z,
         );
         Ok(CellGradient { x, y, z })
+    }
+}
+
+type NeighborEntry = (usize, [f64; 3], f64);
+
+fn singular_error(cell: usize) -> GradientError {
+    GradientError::new(format!(
+        "cell {cell} has a singular weighted least-squares neighbour stencil"
+    ))
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn unit_vector(d: [f64; 3]) -> Option<[f64; 3]> {
+    let norm_sq = dot3(d, d);
+    if norm_sq > 0.0 && norm_sq.is_finite() {
+        let inv = 1.0 / norm_sq.sqrt();
+        Some([d[0] * inv, d[1] * inv, d[2] * inv])
+    } else {
+        None
+    }
+}
+
+fn planar_basis(neighbors: &[NeighborEntry]) -> Option<([f64; 3], [f64; 3])> {
+    let u = neighbors.iter().find_map(|&(_, d, _)| unit_vector(d))?;
+    let v = neighbors.iter().find_map(|&(_, d, _)| {
+        let projection = dot3(d, u);
+        let residual = [
+            d[0] - projection * u[0],
+            d[1] - projection * u[1],
+            d[2] - projection * u[2],
+        ];
+        let residual_sq = dot3(residual, residual);
+        let d_sq = dot3(d, d);
+        if d_sq > 0.0 && residual_sq > 1e-24 * d_sq {
+            unit_vector(residual)
+        } else {
+            None
+        }
+    })?;
+    Some((u, v))
+}
+
+fn planar_coefficients(neighbors: &[NeighborEntry]) -> Option<Vec<(usize, [f64; 3])>> {
+    let (u, v) = planar_basis(neighbors)?;
+    let mut coords: Vec<(usize, f64, f64, f64)> = Vec::with_capacity(neighbors.len());
+    let mut m00 = 0.0;
+    let mut m01 = 0.0;
+    let mut m11 = 0.0;
+    for &(other, d, weight) in neighbors {
+        let a = dot3(d, u);
+        let b = dot3(d, v);
+        m00 += weight * a * a;
+        m01 += weight * a * b;
+        m11 += weight * b * b;
+        coords.push((other, weight, a, b));
+    }
+    let det = m00 * m11 - m01 * m01;
+    let trace = m00 + m11;
+    if !det.is_finite() || det.abs() <= 1e-12 * trace.powi(2) {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let i00 = m11 * inv_det;
+    let i01 = -m01 * inv_det;
+    let i11 = m00 * inv_det;
+    Some(
+        coords
+            .into_iter()
+            .map(|(other, weight, a, b)| {
+                let ca = (i00 * a + i01 * b) * weight;
+                let cb = (i01 * a + i11 * b) * weight;
+                (
+                    other,
+                    [
+                        u[0] * ca + v[0] * cb,
+                        u[1] * ca + v[1] * cb,
+                        u[2] * ca + v[2] * cb,
+                    ],
+                )
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planar_coefficients_rejects_ill_conditioned_plane() {
+        let neighbors = vec![
+            (1usize, [1.0, 0.0, 0.0], 1.0),
+            (2usize, [1.0, 1.0e-11, 0.0], 1.0),
+        ];
+        assert!(planar_coefficients(&neighbors).is_none());
+        let collinear = vec![
+            (1usize, [1.0, 0.0, 0.0], 1.0),
+            (2usize, [2.0, 0.0, 0.0], 1.0),
+        ];
+        assert!(planar_coefficients(&collinear).is_none());
+        let zero_and_single = vec![
+            (1usize, [0.0, 0.0, 0.0], 1.0),
+            (2usize, [0.0, 1.0, 0.0], 1.0),
+        ];
+        assert!(planar_coefficients(&zero_and_single).is_none());
     }
 }
