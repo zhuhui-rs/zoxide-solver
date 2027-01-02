@@ -473,12 +473,14 @@ proptest! {
             .compute_rhie_chow_flux(&fields, &gradient, &d_momentum)
             .expect("valid shapes");
         let reference = reference_rhie_chow(&geometry, params.0, &fields, &gradient, &d_momentum);
-        prop_assert_eq!(actual.face_d.len(), actual.internal_flux.len());
-        prop_assert_eq!(actual.face_g.len(), actual.internal_flux.len());
+        let n_internal = geometry.topology.n_internal_faces;
+        prop_assert_eq!(actual.face_d.len(), n_internal);
+        prop_assert_eq!(actual.face_g.len(), n_internal);
+        prop_assert_eq!(actual.internal_flux.len(), n_internal);
         prop_assert!(actual.face_d.iter().all(|value| value.is_finite()));
         prop_assert!(actual.face_g.iter().all(|value| value.is_finite()));
         prop_assert!(actual.internal_flux.iter().all(|value| value.is_finite()));
-        for face in 0..actual.internal_flux.len() {
+        for face in 0..n_internal {
             close(actual.face_d[face], reference.face_d[face], 1e-10, "face_d")?;
             close(actual.face_g[face], reference.face_g[face], 1e-10, "face_g")?;
             close(
