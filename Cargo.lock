@@ -471,6 +471,7 @@ dependencies = [
  "mesh-core",
  "mesh-gen",
  "pde-model",
+ "proptest",
  "serde",
  "test-support",
  "toml",
