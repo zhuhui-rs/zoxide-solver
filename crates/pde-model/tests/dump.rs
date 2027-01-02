@@ -1,4 +1,4 @@
-use pde_model::{BinaryOp, Equation, FieldId, OperatorId, ParamId, PdeExpr, PdeModel, UnaryOp};
+use pde_model::{BinaryOp, Equation, FieldId, OperatorId, ParamId, PdeExpr, PdeModel};
 
 #[test]
 fn dumps_laplace_model_in_stable_equation_view_format() {
@@ -39,26 +39,23 @@ fn dumps_empty_model_sections() {
 
 #[test]
 fn dumps_parameters_and_every_expression_variant() {
-    let residual = PdeExpr::Unary(
-        UnaryOp::Neg,
-        Box::new(PdeExpr::Binary(
-            BinaryOp::Add,
-            Box::new(PdeExpr::Binary(
-                BinaryOp::Sub,
-                Box::new(PdeExpr::Const(2.5)),
-                Box::new(PdeExpr::ParamRef(ParamId::new(0))),
-            )),
-            Box::new(PdeExpr::Binary(
-                BinaryOp::Mul,
-                Box::new(PdeExpr::FieldRef(FieldId::new(0))),
-                Box::new(PdeExpr::Binary(
-                    BinaryOp::Div,
-                    Box::new(PdeExpr::FieldRef(FieldId::new(99))),
-                    Box::new(PdeExpr::ParamRef(ParamId::new(99))),
-                )),
-            )),
-        )),
-    );
+    let residual = test_support::neg_expr(test_support::binary_expr(
+        BinaryOp::Add,
+        test_support::binary_expr(
+            BinaryOp::Sub,
+            PdeExpr::Const(2.5),
+            PdeExpr::ParamRef(ParamId::new(0)),
+        ),
+        test_support::binary_expr(
+            BinaryOp::Mul,
+            PdeExpr::FieldRef(FieldId::new(0)),
+            test_support::binary_expr(
+                BinaryOp::Div,
+                PdeExpr::FieldRef(FieldId::new(99)),
+                PdeExpr::ParamRef(ParamId::new(99)),
+            ),
+        ),
+    ));
     let model = test_support::model_with_parts("all_variants", residual);
 
     let dump = model.dump();

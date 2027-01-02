@@ -23,13 +23,6 @@ fn solved_laplace(n: u32) -> (ResolvedProblem, DiscreteProblem, Vec<f64>) {
     (resolved, problem, expected)
 }
 
-fn expect_discretization_error(resolved: &ResolvedProblem, needle: &str) -> DiscretizationError {
-    let err = FvmDiscretization
-        .discretize(resolved)
-        .expect_err("discretization must fail");
-    test_support::assert_error_contains!(err, needle)
-}
-
 #[test]
 fn capabilities_and_single_cell_laplacian_system_match_analytic_values() {
     let capabilities = FvmDiscretization.capabilities();
@@ -181,30 +174,17 @@ fn solves_patch_laplacian_through_steady_solve_and_solver_context() {
 
 #[test]
 fn rejects_unsupported_model_equations() {
-    let unsupported = PdeModel::new(
-        "bad",
-        3,
-        vec![test_support::scalar_field(0, "U")],
-        vec![],
-        vec![],
-        vec![Equation::new(PdeExpr::Const(0.0))],
-    );
+    let unsupported = test_support::single_field_model("bad", "U", PdeExpr::Const(0.0));
     let resolved = test_support::resolve_cube(unsupported, test_support::laplace_case(), 1);
-    expect_discretization_error(&resolved, "unsupported");
+    test_support::expect_discretization_error(&resolved, "unsupported");
 
-    let nonzero_source = PdeModel::new(
+    let nonzero_source = test_support::single_field_model(
         "source",
-        3,
-        vec![test_support::scalar_field(0, "U")],
-        vec![],
-        vec![],
-        vec![Equation::new(test_support::laplacian_residual_with(
-            BinaryOp::Sub,
-            1.0,
-        ))],
+        "U",
+        test_support::laplacian_residual_with(BinaryOp::Sub, 1.0),
     );
     let resolved = test_support::resolve_cube(nonzero_source, test_support::laplace_case(), 1);
-    expect_discretization_error(&resolved, "unsupported");
+    test_support::expect_discretization_error(&resolved, "unsupported");
 }
 
 const T_BOUNDARIES: &str = r#"[boundaries.left]
@@ -241,7 +221,7 @@ fn rejects_boundary_bindings_for_a_different_field() {
         "out.vtk",
     ));
     let resolved = test_support::resolve_cube(model, case, 1);
-    let err = expect_discretization_error(&resolved, "field");
+    let err = test_support::expect_discretization_error(&resolved, "field");
     assert!(err.message().contains('T'), "message: {}", err.message());
 
     fn assert_std_error<T: std::error::Error>() {}
@@ -289,11 +269,11 @@ fn covers_model_lowering_variants_and_errors() {
         vec![Equation::new(laplacian_call())],
     );
     let resolved = resolve(dimension_2);
-    expect_discretization_error(&resolved, "dimension");
+    test_support::expect_discretization_error(&resolved, "dimension");
 
     let no_equations = PdeModel::new("empty", 3, fields(), vec![], vec![], vec![]);
     let resolved = resolve(no_equations);
-    expect_discretization_error(&resolved, "equation");
+    test_support::expect_discretization_error(&resolved, "equation");
 
     let wrong_arity = PdeModel::new(
         "arity",
@@ -304,7 +284,7 @@ fn covers_model_lowering_variants_and_errors() {
         vec![Equation::new(PdeExpr::Call(OperatorId::Laplacian, vec![]))],
     );
     let resolved = resolve(wrong_arity);
-    expect_discretization_error(&resolved, "laplacian");
+    test_support::expect_discretization_error(&resolved, "laplacian");
 
     let non_field = PdeModel::new(
         "const_arg",
@@ -318,7 +298,7 @@ fn covers_model_lowering_variants_and_errors() {
         ))],
     );
     let resolved = resolve(non_field);
-    expect_discretization_error(&resolved, "unsupported");
+    test_support::expect_discretization_error(&resolved, "unsupported");
 
     let undeclared_field = PdeModel::new(
         "undeclared",
@@ -332,7 +312,7 @@ fn covers_model_lowering_variants_and_errors() {
         ))],
     );
     let resolved = resolve(undeclared_field);
-    expect_discretization_error(&resolved, "undeclared");
+    test_support::expect_discretization_error(&resolved, "undeclared");
 
     let sub_non_laplacian = PdeModel::new(
         "sub",
@@ -347,7 +327,7 @@ fn covers_model_lowering_variants_and_errors() {
         ))],
     );
     let resolved = resolve(sub_non_laplacian);
-    expect_discretization_error(&resolved, "unsupported");
+    test_support::expect_discretization_error(&resolved, "unsupported");
 }
 
 #[test]
@@ -361,7 +341,7 @@ fn rejects_missing_scalar_solver_role_and_physical_boundary_kinds() {
         "out.vtk",
     ));
     let resolved = test_support::resolve_cube(model.clone(), case, 1);
-    let err = expect_discretization_error(&resolved, "[solver.scalar]");
+    let err = test_support::expect_discretization_error(&resolved, "[solver.scalar]");
     assert!(
         err.message().contains("scalar"),
         "message: {}",
@@ -387,6 +367,6 @@ U = 0.0
         "out.vtk",
     ));
     let resolved = test_support::resolve_cube(model, case, 1);
-    let err = expect_discretization_error(&resolved, "not supported");
+    let err = test_support::expect_discretization_error(&resolved, "not supported");
     assert!(err.message().contains("wall"), "message: {}", err.message());
 }

@@ -81,26 +81,10 @@ fn all_pde_expr_variants_are_constructible_and_comparable() {
     let field = PdeExpr::FieldRef(FieldId::new(0));
     let param = PdeExpr::ParamRef(ParamId::new(0));
     let unary = PdeExpr::Unary(UnaryOp::Neg, Box::new(leaf.clone()));
-    let add = PdeExpr::Binary(
-        BinaryOp::Add,
-        Box::new(field.clone()),
-        Box::new(param.clone()),
-    );
-    let sub = PdeExpr::Binary(
-        BinaryOp::Sub,
-        Box::new(leaf.clone()),
-        Box::new(field.clone()),
-    );
-    let mul = PdeExpr::Binary(
-        BinaryOp::Mul,
-        Box::new(field.clone()),
-        Box::new(param.clone()),
-    );
-    let div = PdeExpr::Binary(
-        BinaryOp::Div,
-        Box::new(leaf.clone()),
-        Box::new(field.clone()),
-    );
+    let add = test_support::binary_expr(BinaryOp::Add, field.clone(), param.clone());
+    let sub = test_support::binary_expr(BinaryOp::Sub, leaf.clone(), field.clone());
+    let mul = test_support::binary_expr(BinaryOp::Mul, field.clone(), param.clone());
+    let div = test_support::binary_expr(BinaryOp::Div, leaf.clone(), field.clone());
     let call = PdeExpr::Call(OperatorId::Laplacian, vec![field.clone()]);
     let call_empty = PdeExpr::Call(OperatorId::Laplacian, vec![]);
 

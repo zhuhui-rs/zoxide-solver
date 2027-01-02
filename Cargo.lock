@@ -115,6 +115,7 @@ dependencies = [
  "mesh-core",
  "mesh-gen",
  "pde-model",
+ "proptest",
  "solver",
  "test-support",
 ]
@@ -160,6 +161,7 @@ name = "fvm-kernels"
 version = "0.1.0"
 dependencies = [
  "kernel-macros",
+ "proptest",
 ]
 
 [[package]]
@@ -502,6 +504,7 @@ dependencies = [
 name = "test-support"
 version = "0.1.0"
 dependencies = [
+ "discretization-fvm",
  "linalg",
  "mesh-core",
  "mesh-gen",

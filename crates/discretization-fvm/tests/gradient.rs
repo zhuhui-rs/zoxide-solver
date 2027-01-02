@@ -74,11 +74,16 @@ fn wls_geometry_structure_matches_internal_face_adjacency() {
     assert_eq!(wls.n_cells, n_cells);
     assert_eq!(wls.row_offsets.len(), n_cells + 1);
     assert_eq!(wls.row_offsets[0], 0);
-    assert_eq!(*wls.row_offsets.last().unwrap(), 2 * n_internal);
-    assert_eq!(wls.col_indices.len(), 2 * n_internal);
-    assert_eq!(wls.coeff_x.len(), 2 * n_internal);
-    assert_eq!(wls.coeff_y.len(), 2 * n_internal);
-    assert_eq!(wls.coeff_z.len(), 2 * n_internal);
+    let expected_len = 2 * n_internal;
+    assert_eq!(*wls.row_offsets.last().unwrap(), expected_len);
+    for len in [
+        wls.col_indices.len(),
+        wls.coeff_x.len(),
+        wls.coeff_y.len(),
+        wls.coeff_z.len(),
+    ] {
+        assert_eq!(len, expected_len);
+    }
     for cell in 0..n_cells {
         let degree = wls.row_offsets[cell + 1] - wls.row_offsets[cell];
         assert!(degree >= 3, "cell {cell} degree {degree}");

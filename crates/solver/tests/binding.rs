@@ -31,6 +31,16 @@ fn expect_binding_error(
     test_support::assert_error_contains!(err, needle)
 }
 
+fn expect_case_error(boundaries: &str, needle: &str) -> BindingError {
+    let config = config_with(boundaries);
+    expect_binding_error(
+        test_support::laplace_model(),
+        config,
+        test_support::cube_geometry(1),
+        needle,
+    )
+}
+
 #[test]
 fn binds_named_region_and_matches_remaining_regions_with_other() {
     let boundaries = format!(
@@ -191,22 +201,13 @@ fn binds_multiple_field_values_on_one_region() {
         vec![],
         vec![],
     );
-    let boundaries = r#"[boundaries.left]
-kind = "dirichlet"
-
-[boundaries.left.values]
-T = 2.0
-U = 1.0
-
-[boundaries.other]
-kind = "neumann"
-
-[boundaries.other.values]
-U = 0.0
-"#;
+    let boundaries = format!(
+        "[boundaries.left]\nkind = \"dirichlet\"\n\n[boundaries.left.values]\nT = 2.0\nU = 1.0\n\n{}",
+        block("other", "neumann", "U", 0.0)
+    );
     let resolved = resolve_problem(
         model,
-        config_with(boundaries),
+        config_with(&boundaries),
         test_support::cube_geometry(1),
     )
     .expect("multi-value region must resolve");
@@ -224,81 +225,49 @@ U = 0.0
 
 #[test]
 fn rejects_missing_boundary_condition_for_mesh_region() {
-    let config = config_with(&block("left", "dirichlet", "U", 1.0));
-    let err = expect_binding_error(
-        test_support::laplace_model(),
-        config,
-        test_support::cube_geometry(1),
-        "missing",
-    );
-    assert!(
-        err.message().contains("right"),
-        "message: {}",
-        err.message()
-    );
+    let config = block("left", "dirichlet", "U", 1.0);
+    let err = expect_case_error(&config, "missing");
+    test_support::assert_error_contains!(err, "right");
 }
 
 #[test]
 fn rejects_named_boundary_condition_for_unknown_mesh_region() {
-    let boundaries = format!(
+    let config = format!(
         "{}{}",
         block("left", "dirichlet", "U", 1.0),
         block("topp", "neumann", "U", 0.0)
     );
-    let err = expect_binding_error(
-        test_support::laplace_model(),
-        config_with(&boundaries),
-        test_support::cube_geometry(1),
-        "unknown",
-    );
-    assert!(err.message().contains("topp"), "message: {}", err.message());
+    let err = expect_case_error(&config, "unknown");
+    test_support::assert_error_contains!(err, "topp");
 }
 
 #[test]
 fn rejects_boundary_condition_with_undeclared_field() {
-    let boundaries = format!(
+    let config = format!(
         "{}{}",
         block("left", "dirichlet", "V", 1.0),
         block("other", "neumann", "U", 0.0)
     );
-    let err = expect_binding_error(
-        test_support::laplace_model(),
-        config_with(&boundaries),
-        test_support::cube_geometry(1),
-        "undeclared",
-    );
+    let err = expect_case_error(&config, "undeclared");
     assert!(err.message().contains('V'), "message: {}", err.message());
+    test_support::assert_error_contains!(err, "v");
 }
 
 #[test]
 fn rejects_unused_other_condition_with_undeclared_field() {
-    let boundaries = format!(
+    let config = format!(
         "{}{}",
         block("left", "dirichlet", "U", 1.0),
         block("other", "neumann", "missing", 0.0)
     );
-    let err = expect_binding_error(
-        test_support::laplace_model(),
-        config_with(&boundaries),
-        test_support::cube_geometry(1),
-        "undeclared",
-    );
-    assert!(
-        err.message().contains("missing"),
-        "message: {}",
-        err.message()
-    );
+    let err = expect_case_error(&config, "undeclared");
+    test_support::assert_error_contains!(err, "missing");
 }
 
 #[test]
 fn binding_error_exposes_message_display_and_std_error() {
-    let config = config_with(&block("left", "dirichlet", "U", 1.0));
-    let err = resolve_problem(
-        test_support::laplace_model(),
-        config,
-        test_support::cube_geometry(1),
-    )
-    .expect_err("binding error expected");
+    let config = block("left", "dirichlet", "U", 1.0);
+    let err = expect_case_error(&config, "missing");
     assert!(!err.message().is_empty());
 
     fn assert_std_error<T: std::error::Error>() {}

@@ -168,11 +168,15 @@ pub fn expand_kernel_tokens(item: TokenStream) -> Result<TokenStream, KernelErro
     let for_loop = single_for_loop(&item.block)?;
     let domain = domain_kind(for_loop)?;
     let loop_var = loop_variable(for_loop)?;
-    let mut locals = vec![LocalInfo {
-        name: loop_var.to_string(),
-        mutable: false,
-    }];
-    validate_block(&for_loop.body, &params, &mut locals, strategy.as_ref())?;
+    let mut validator = Validator {
+        params: &params,
+        strategy: strategy.as_ref(),
+        locals: vec![LocalInfo {
+            name: loop_var.to_string(),
+            mutable: false,
+        }],
+    };
+    validator.validate_block(&for_loop.body)?;
     let output = match &strategy {
         None => {
             let mut emit_locals = Vec::new();
@@ -208,9 +212,8 @@ pub fn expand_kernel_tokens(item: TokenStream) -> Result<TokenStream, KernelErro
 
 /// Parse, validate and expand a kernel definition given as text.
 pub fn expand_kernel_str(input: &str) -> Result<TokenStream, KernelError> {
-    let tokens: TokenStream = input.parse().map_err(|error: proc_macro2::LexError| {
-        KernelError::new(Span::call_site(), error.to_string())
-    })?;
+    let tokens = error_macros::parse_token_stream(input)
+        .map_err(|message| KernelError::new(Span::call_site(), message))?;
     expand_kernel_tokens(tokens)
 }
 
@@ -374,6 +377,30 @@ fn unsupported_param_type(ty: &Type) -> KernelError {
     )
 }
 
+#[derive(Clone, Copy)]
+enum FieldFamily {
+    Cell,
+    Face,
+}
+
+fn field_param_kind(
+    segment: &PathSegment,
+    mutable: bool,
+    ty: &Type,
+    family: FieldFamily,
+) -> Result<ParamKind, KernelError> {
+    let Some(elem) = single_type_argument(segment).and_then(elem_type_from_type) else {
+        return Err(unsupported_param_type(ty));
+    };
+    let kind = match (family, mutable) {
+        (FieldFamily::Cell, false) => ParamKind::ReadCellField(elem),
+        (FieldFamily::Cell, true) => ParamKind::MutCellField(elem),
+        (FieldFamily::Face, false) => ParamKind::ReadFaceField(elem),
+        (FieldFamily::Face, true) => ParamKind::MutFaceField(elem),
+    };
+    Ok(kind)
+}
+
 fn classify_param_type(ty: &Type) -> Result<ParamKind, KernelError> {
     if is_f64_type(ty) {
         return Ok(ParamKind::Scalar);
@@ -415,22 +442,8 @@ fn classify_param_type(ty: &Type) -> Result<ParamKind, KernelError> {
                 Err(unsupported_param_type(ty))
             }
         }
-        "CellField" => match single_type_argument(segment).and_then(elem_type_from_type) {
-            Some(elem) => Ok(if mutable {
-                ParamKind::MutCellField(elem)
-            } else {
-                ParamKind::ReadCellField(elem)
-            }),
-            None => Err(unsupported_param_type(ty)),
-        },
-        "FaceField" => match single_type_argument(segment).and_then(elem_type_from_type) {
-            Some(elem) => Ok(if mutable {
-                ParamKind::MutFaceField(elem)
-            } else {
-                ParamKind::ReadFaceField(elem)
-            }),
-            None => Err(unsupported_param_type(ty)),
-        },
+        "CellField" => field_param_kind(segment, mutable, ty, FieldFamily::Cell),
+        "FaceField" => field_param_kind(segment, mutable, ty, FieldFamily::Face),
         _ => Err(unsupported_param_type(ty)),
     }
 }
@@ -555,98 +568,11 @@ fn loop_variable(for_loop: &ExprForLoop) -> Result<&Ident, KernelError> {
     }
 }
 
-fn validate_block(
-    block: &Block,
-    params: &[Param],
-    locals: &mut Vec<LocalInfo>,
-    strategy: Option<&StrategyParam>,
-) -> Result<(), KernelError> {
-    let scope_len = locals.len();
-    for statement in &block.stmts {
-        validate_statement(statement, params, locals, strategy)?;
-    }
-    locals.truncate(scope_len);
-    Ok(())
-}
-
-fn validate_statement(
-    statement: &Stmt,
-    params: &[Param],
-    locals: &mut Vec<LocalInfo>,
-    strategy: Option<&StrategyParam>,
-) -> Result<(), KernelError> {
-    match statement {
-        Stmt::Local(local) => validate_local(local, params, locals, strategy),
-        Stmt::Expr(expr, _) => validate_expr_statement(expr, params, locals, strategy),
-        other => Err(unsupported_statement(other)),
-    }
-}
-
 fn unsupported_statement(statement: &Stmt) -> KernelError {
     KernelError::new(
         statement.span(),
         "unsupported statement in kernel loop body: only assignments, compound assignments, local lets and range loops are allowed",
     )
-}
-
-fn validate_local(
-    local: &Local,
-    params: &[Param],
-    locals: &mut Vec<LocalInfo>,
-    strategy: Option<&StrategyParam>,
-) -> Result<(), KernelError> {
-    let Pat::Type(typed) = &local.pat else {
-        return Err(KernelError::new(
-            local.pat.span(),
-            "local variables must have an explicit scalar type",
-        ));
-    };
-    let (ident, mutable) = match &*typed.pat {
-        Pat::Ident(pattern) if pattern.by_ref.is_none() && pattern.subpat.is_none() => {
-            (pattern.ident.clone(), pattern.mutability.is_some())
-        }
-        other => {
-            return Err(KernelError::new(
-                other.span(),
-                "unsupported local pattern: expected a simple identifier",
-            ));
-        }
-    };
-    classify_local_type(&typed.ty)?;
-    let Some(init) = &local.init else {
-        return Err(KernelError::new(
-            local.span(),
-            "local variables must have an initializer",
-        ));
-    };
-    if init.diverge.is_some() {
-        return Err(KernelError::new(
-            local.span(),
-            "unsupported local initializer: else branches are not allowed",
-        ));
-    }
-    validate_expr(&init.expr, params, locals, strategy)?;
-    locals.push(LocalInfo {
-        name: ident.to_string(),
-        mutable,
-    });
-    Ok(())
-}
-
-fn validate_expr_statement(
-    expr: &Expr,
-    params: &[Param],
-    locals: &mut Vec<LocalInfo>,
-    strategy: Option<&StrategyParam>,
-) -> Result<(), KernelError> {
-    match expr {
-        Expr::Assign(assign) => validate_plain_assignment(assign, params, locals, strategy),
-        Expr::Binary(binary) if matches!(binary.op, BinOp::AddAssign(_) | BinOp::SubAssign(_)) => {
-            validate_compound_assignment(binary, params, locals, strategy)
-        }
-        Expr::ForLoop(for_loop) => validate_range_loop(for_loop, params, locals, strategy),
-        other => Err(unsupported_statement_expr(other)),
-    }
 }
 
 fn unsupported_statement_expr(expr: &Expr) -> KernelError {
@@ -692,70 +618,6 @@ fn resolve_assignment_path<'a>(
     ))
 }
 
-fn validate_plain_assignment(
-    assignment: &ExprAssign,
-    params: &[Param],
-    locals: &[LocalInfo],
-    strategy: Option<&StrategyParam>,
-) -> Result<(), KernelError> {
-    match &*assignment.left {
-        Expr::Index(index) => {
-            validate_index_target_base(&index.expr, params, locals)?;
-            validate_index_expr(&index.index, params, locals, false)?;
-        }
-        Expr::Path(_) => {
-            if let AssignmentPathTarget::Param(param, ident) =
-                resolve_assignment_path(&assignment.left, params, locals)?
-            {
-                return Err(param_assignment_error(param, ident));
-            }
-        }
-        other => {
-            return Err(KernelError::new(
-                other.span(),
-                "unsupported assignment target: only field or matrix elements and local variables can be assigned",
-            ));
-        }
-    }
-    validate_expr(&assignment.right, params, locals, strategy)
-}
-
-fn validate_compound_assignment(
-    assignment: &ExprBinary,
-    params: &[Param],
-    locals: &[LocalInfo],
-    strategy: Option<&StrategyParam>,
-) -> Result<(), KernelError> {
-    match &*assignment.left {
-        Expr::Path(_) => {
-            if let AssignmentPathTarget::Param(param, ident) =
-                resolve_assignment_path(&assignment.left, params, locals)?
-            {
-                if param.kind != ParamKind::ReduceF64Sum {
-                    return Err(param_assignment_error(param, ident));
-                }
-                if !matches!(assignment.op, BinOp::AddAssign(_)) {
-                    return Err(KernelError::new(
-                        ident.span(),
-                        format!("reduction parameter '{ident}' only supports +="),
-                    ));
-                }
-            }
-        }
-        Expr::Index(index) => {
-            validate_index_target_base(&index.expr, params, locals)?;
-            validate_index_expr(&index.index, params, locals, false)?;
-        }
-        other => {
-            return Err(KernelError::new(
-                other.span(),
-                "unsupported assignment target: only field or matrix elements and local variables can be assigned",
-            ));
-        }
-    }
-    validate_expr(&assignment.right, params, locals, strategy)
-}
-
 fn param_assignment_error(param: &Param, ident: &Ident) -> KernelError {
     match param.kind {
         ParamKind::ReduceF64Sum => KernelError::new(
@@ -779,234 +641,11 @@ fn param_assignment_error(param: &Param, ident: &Ident) -> KernelError {
     }
 }
 
-fn validate_index_target_base(
-    expr: &Expr,
-    params: &[Param],
-    locals: &[LocalInfo],
-) -> Result<(), KernelError> {
-    let ident = simple_ident(expr, "assignment target")?;
-    if local_mutability(locals, ident).is_some() {
-        return Err(KernelError::new(
-            expr.span(),
-            format!("unsupported assignment target: local variable '{ident}' cannot be indexed"),
-        ));
-    }
-    let Some(param) = find_param(params, ident) else {
-        return Err(KernelError::new(
-            expr.span(),
-            format!("undeclared identifier '{ident}'"),
-        ));
-    };
-    match param.kind {
-        ParamKind::MutCellField(_) | ParamKind::MutFaceField(_) | ParamKind::MutMatrix => Ok(()),
-        ParamKind::ReadCellField(_)
-        | ParamKind::ReadFaceField(_)
-        | ParamKind::ReadMatrix
-        | ParamKind::IndexArray => Err(KernelError::new(
-            ident.span(),
-            format!("cannot assign to read-only parameter '{ident}'"),
-        )),
-        ParamKind::Scalar => Err(KernelError::new(
-            ident.span(),
-            format!("scalar parameters cannot be indexed: '{ident}'"),
-        )),
-        ParamKind::ReduceF64Sum => Err(KernelError::new(
-            ident.span(),
-            format!("reduction parameter '{ident}' only supports +="),
-        )),
-    }
-}
-
-fn validate_range_loop(
-    for_loop: &ExprForLoop,
-    params: &[Param],
-    locals: &mut Vec<LocalInfo>,
-    strategy: Option<&StrategyParam>,
-) -> Result<(), KernelError> {
-    let Expr::Range(range) = &*for_loop.expr else {
-        return Err(KernelError::new(
-            for_loop.expr.span(),
-            "nested loops must iterate over an integer range",
-        ));
-    };
-    if !matches!(range.limits, RangeLimits::HalfOpen(_)) {
-        return Err(KernelError::new(
-            range.span(),
-            "nested loops must use a half-open integer range start..end",
-        ));
-    }
-    let (Some(start), Some(end)) = (range.start.as_deref(), range.end.as_deref()) else {
-        return Err(KernelError::new(
-            range.span(),
-            "nested loops must use a half-open integer range start..end",
-        ));
-    };
-    validate_index_expr(start, params, locals, true)?;
-    validate_index_expr(end, params, locals, true)?;
-    let loop_var = loop_variable(for_loop)?;
-    locals.push(LocalInfo {
-        name: loop_var.to_string(),
-        mutable: false,
-    });
-    let result = validate_block(&for_loop.body, params, locals, strategy);
-    locals.pop();
-    result
-}
-
-fn validate_expr(
-    expr: &Expr,
-    params: &[Param],
-    locals: &[LocalInfo],
-    strategy: Option<&StrategyParam>,
-) -> Result<(), KernelError> {
-    match expr {
-        Expr::Lit(literal) => match &literal.lit {
-            Lit::Float(_) => Ok(()),
-            _ => Err(KernelError::new(
-                expr.span(),
-                "unsupported kernel expression: only f64 literals are allowed",
-            )),
-        },
-        Expr::Paren(paren) => validate_expr(&paren.expr, params, locals, strategy),
-        Expr::Call(call) => validate_strategy_call(call, strategy, params, locals),
-        Expr::Path(_) => {
-            let ident = simple_ident(expr, "kernel expression")?;
-            if local_mutability(locals, ident).is_some() {
-                return Ok(());
-            }
-            match find_param(params, ident) {
-                Some(param) if param.kind == ParamKind::Scalar => Ok(()),
-                Some(param) if param.kind == ParamKind::ReduceF64Sum => Err(KernelError::new(
-                    expr.span(),
-                    format!("reduction parameter '{ident}' cannot be read"),
-                )),
-                Some(_) => Err(view_must_be_indexed(expr)),
-                None => Err(KernelError::new(
-                    expr.span(),
-                    format!("undeclared identifier '{ident}'"),
-                )),
-            }
-        }
-        Expr::Index(index) => {
-            let base = simple_ident(&index.expr, "kernel expression")?;
-            if local_mutability(locals, base).is_some() {
-                return Err(KernelError::new(
-                    index.expr.span(),
-                    format!(
-                        "unsupported kernel expression: local variable '{base}' cannot be indexed"
-                    ),
-                ));
-            }
-            let Some(param) = find_param(params, base) else {
-                return Err(KernelError::new(
-                    index.expr.span(),
-                    format!("undeclared identifier '{base}'"),
-                ));
-            };
-            if !param.kind.is_indexable_view() {
-                return Err(KernelError::new(
-                    index.expr.span(),
-                    format!("scalar parameters cannot be indexed: '{base}'"),
-                ));
-            }
-            validate_index_expr(&index.index, params, locals, false)
-        }
-        Expr::Binary(binary) => {
-            if !is_arithmetic_binary_op(&binary.op) {
-                return Err(KernelError::new(
-                    expr.span(),
-                    "unsupported kernel expression: only + - * / operators are allowed",
-                ));
-            }
-            validate_expr(&binary.left, params, locals, strategy)?;
-            validate_expr(&binary.right, params, locals, strategy)
-        }
-        other => Err(KernelError::new(
-            other.span(),
-            "unsupported kernel expression",
-        )),
-    }
-}
-
 fn view_must_be_indexed(expr: &Expr) -> KernelError {
     KernelError::new(
         expr.span(),
         "unsupported kernel expression: view parameters must be indexed",
     )
-}
-
-/// Validate a strategy method call like `S::face_value(flux, a, b)`.
-fn validate_strategy_call(
-    call: &syn::ExprCall,
-    strategy: Option<&StrategyParam>,
-    params: &[Param],
-    locals: &[LocalInfo],
-) -> Result<(), KernelError> {
-    let Some(strategy) = strategy else {
-        return Err(KernelError::new(
-            call.func.span(),
-            "unsupported kernel expression: function calls are not allowed",
-        ));
-    };
-    let Expr::Path(func_path) = &*call.func else {
-        return Err(KernelError::new(
-            call.func.span(),
-            "unsupported kernel expression: expected a strategy call like S::face_value(...)",
-        ));
-    };
-    if func_path.qself.is_some() || func_path.path.segments.len() != 2 {
-        return Err(KernelError::new(
-            func_path.span(),
-            "unsupported kernel expression: expected a strategy call like S::face_value(...)",
-        ));
-    }
-    let type_segment = &func_path.path.segments[0];
-    let method_segment = &func_path.path.segments[1];
-    if type_segment.ident != strategy.type_ident {
-        return Err(KernelError::new(
-            type_segment.ident.span(),
-            format!(
-                "unsupported call: `{}` is not the kernel strategy type parameter `{}`",
-                type_segment.ident, strategy.type_ident
-            ),
-        ));
-    }
-    if !matches!(method_segment.arguments, PathArguments::None) {
-        return Err(KernelError::new(
-            method_segment.arguments.span(),
-            "unsupported strategy call: method type arguments are not allowed",
-        ));
-    }
-    let method_name = method_segment.ident.to_string();
-    let Some(method) = strategy
-        .family
-        .methods
-        .iter()
-        .find(|method| method.name == method_name)
-    else {
-        return Err(KernelError::new(
-            method_segment.ident.span(),
-            format!(
-                "unknown strategy method `{}` on family `{}`",
-                method_segment.ident, strategy.family.name
-            ),
-        ));
-    };
-    if call.args.len() != method.arity {
-        return Err(KernelError::new(
-            method_segment.ident.span(),
-            format!(
-                "strategy method `{}` expects {} arguments, got {}",
-                method.name,
-                method.arity,
-                call.args.len()
-            ),
-        ));
-    }
-    for argument in &call.args {
-        validate_expr(argument, params, locals, Some(strategy))?;
-    }
-    Ok(())
 }
 
 /// Extract the argument token streams of a strategy call if `expr` is one.
@@ -1040,56 +679,6 @@ impl VisitMut for StrategyRewriter<'_> {
     }
 }
 
-fn validate_index_expr(
-    expr: &Expr,
-    params: &[Param],
-    locals: &[LocalInfo],
-    allow_integer_literal: bool,
-) -> Result<(), KernelError> {
-    match expr {
-        Expr::Path(_) => {
-            let ident = simple_ident(expr, "kernel index")?;
-            if local_mutability(locals, ident).is_some() {
-                Ok(())
-            } else if find_param(params, ident).is_some() {
-                Err(invalid_index_ident(expr, ident))
-            } else {
-                Err(KernelError::new(
-                    expr.span(),
-                    format!(
-                        "unsupported kernel index '{ident}': undeclared identifier, expected loop variable or local"
-                    ),
-                ))
-            }
-        }
-        Expr::Paren(paren) => {
-            validate_index_expr(&paren.expr, params, locals, allow_integer_literal)
-        }
-        Expr::Lit(literal) => {
-            if allow_integer_literal && matches!(literal.lit, Lit::Int(_)) {
-                Ok(())
-            } else {
-                Err(invalid_index_expr(expr))
-            }
-        }
-        Expr::Index(index) => {
-            validate_index_view_base(&index.expr, params, locals)?;
-            validate_index_expr(&index.index, params, locals, true)
-        }
-        Expr::Binary(binary) => {
-            if !is_arithmetic_binary_op(&binary.op) {
-                return Err(invalid_index_expr(expr));
-            }
-            validate_index_expr(&binary.left, params, locals, true)?;
-            validate_index_expr(&binary.right, params, locals, true)
-        }
-        other => Err(KernelError::new(
-            other.span(),
-            "unsupported kernel index: expected a simple identifier or index expression",
-        )),
-    }
-}
-
 fn invalid_index_expr(expr: &Expr) -> KernelError {
     KernelError::new(
         expr.span(),
@@ -1106,39 +695,421 @@ fn invalid_index_ident(expr: &Expr, ident: &Ident) -> KernelError {
     )
 }
 
-fn validate_index_view_base(
-    expr: &Expr,
-    params: &[Param],
-    locals: &[LocalInfo],
-) -> Result<(), KernelError> {
-    let ident = simple_ident(expr, "kernel index")?;
-    if local_mutability(locals, ident).is_some() {
-        return Err(KernelError::new(
-            expr.span(),
-            format!("unsupported kernel index: local variable '{ident}' cannot be indexed"),
-        ));
-    }
-    let Some(param) = find_param(params, ident) else {
-        return Err(KernelError::new(
-            expr.span(),
-            format!("undeclared identifier '{ident}'"),
-        ));
-    };
-    if param.kind.is_indexable_view() {
-        Ok(())
-    } else if param.kind == ParamKind::Scalar {
-        Err(KernelError::new(
-            expr.span(),
-            format!("scalar parameters cannot be indexed: '{ident}'"),
-        ))
-    } else {
-        Err(KernelError::new(
-            expr.span(),
-            format!("parameter '{ident}' cannot be indexed"),
-        ))
-    }
+struct Validator<'a> {
+    params: &'a [Param],
+    strategy: Option<&'a StrategyParam>,
+    locals: Vec<LocalInfo>,
 }
 
+impl Validator<'_> {
+    fn validate_block(&mut self, block: &Block) -> Result<(), KernelError> {
+        let scope_len = self.locals.len();
+        for statement in &block.stmts {
+            self.validate_statement(statement)?;
+        }
+        self.locals.truncate(scope_len);
+        Ok(())
+    }
+
+    fn validate_statement(&mut self, statement: &Stmt) -> Result<(), KernelError> {
+        if let Stmt::Local(local) = statement {
+            return self.validate_local(local);
+        }
+        if let Stmt::Expr(expr, _) = statement {
+            return self.validate_expr_statement(expr);
+        }
+        Err(unsupported_statement(statement))
+    }
+
+    fn validate_local(&mut self, local: &Local) -> Result<(), KernelError> {
+        let Pat::Type(typed) = &local.pat else {
+            return Err(KernelError::new(
+                local.pat.span(),
+                "local variables must have an explicit scalar type",
+            ));
+        };
+        let (ident, mutable) = match &*typed.pat {
+            Pat::Ident(pattern) if pattern.by_ref.is_none() && pattern.subpat.is_none() => {
+                (pattern.ident.clone(), pattern.mutability.is_some())
+            }
+            other => {
+                return Err(KernelError::new(
+                    other.span(),
+                    "unsupported local pattern: expected a simple identifier",
+                ));
+            }
+        };
+        classify_local_type(&typed.ty)?;
+        let Some(init) = &local.init else {
+            return Err(KernelError::new(
+                local.span(),
+                "local variables must have an initializer",
+            ));
+        };
+        if init.diverge.is_some() {
+            return Err(KernelError::new(
+                local.span(),
+                "unsupported local initializer: else branches are not allowed",
+            ));
+        }
+        self.validate_expr(&init.expr)?;
+        self.locals.push(LocalInfo {
+            name: ident.to_string(),
+            mutable,
+        });
+        Ok(())
+    }
+
+    fn validate_expr_statement(&mut self, expr: &Expr) -> Result<(), KernelError> {
+        match expr {
+            Expr::Assign(assign) => self.validate_plain_assignment(assign),
+            Expr::Binary(binary)
+                if matches!(binary.op, BinOp::AddAssign(_) | BinOp::SubAssign(_)) =>
+            {
+                self.validate_compound_assignment(binary)
+            }
+            Expr::ForLoop(for_loop) => self.validate_range_loop(for_loop),
+            other => Err(unsupported_statement_expr(other)),
+        }
+    }
+
+    fn validate_plain_assignment(&mut self, assignment: &ExprAssign) -> Result<(), KernelError> {
+        match &*assignment.left {
+            Expr::Index(index) => {
+                self.validate_index_target_base(&index.expr)?;
+                self.validate_index_expr(&index.index, false)?;
+            }
+            Expr::Path(_) => {
+                if let AssignmentPathTarget::Param(param, ident) =
+                    resolve_assignment_path(&assignment.left, self.params, &self.locals)?
+                {
+                    return Err(param_assignment_error(param, ident));
+                }
+            }
+            other => {
+                return Err(KernelError::new(
+                    other.span(),
+                    "unsupported assignment target: only field or matrix elements and local variables can be assigned",
+                ));
+            }
+        }
+        self.validate_expr(&assignment.right)
+    }
+
+    fn validate_compound_assignment(&mut self, assignment: &ExprBinary) -> Result<(), KernelError> {
+        match &*assignment.left {
+            Expr::Path(_) => {
+                if let AssignmentPathTarget::Param(param, ident) =
+                    resolve_assignment_path(&assignment.left, self.params, &self.locals)?
+                {
+                    if param.kind != ParamKind::ReduceF64Sum {
+                        return Err(param_assignment_error(param, ident));
+                    }
+                    if !matches!(assignment.op, BinOp::AddAssign(_)) {
+                        return Err(KernelError::new(
+                            ident.span(),
+                            format!("reduction parameter '{ident}' only supports +="),
+                        ));
+                    }
+                }
+            }
+            Expr::Index(index) => {
+                self.validate_index_target_base(&index.expr)?;
+                self.validate_index_expr(&index.index, false)?;
+            }
+            other => {
+                return Err(KernelError::new(
+                    other.span(),
+                    "unsupported assignment target: only field or matrix elements and local variables can be assigned",
+                ));
+            }
+        }
+        self.validate_expr(&assignment.right)
+    }
+
+    fn validate_index_target_base(&self, expr: &Expr) -> Result<(), KernelError> {
+        let ident = simple_ident(expr, "assignment target")?;
+        if local_mutability(&self.locals, ident).is_some() {
+            return Err(KernelError::new(
+                expr.span(),
+                format!(
+                    "unsupported assignment target: local variable '{ident}' cannot be indexed"
+                ),
+            ));
+        }
+        let Some(param) = find_param(self.params, ident) else {
+            return Err(KernelError::new(
+                expr.span(),
+                format!("undeclared identifier '{ident}'"),
+            ));
+        };
+        match param.kind {
+            ParamKind::MutCellField(_) | ParamKind::MutFaceField(_) | ParamKind::MutMatrix => {
+                Ok(())
+            }
+            ParamKind::ReadCellField(_)
+            | ParamKind::ReadFaceField(_)
+            | ParamKind::ReadMatrix
+            | ParamKind::IndexArray => Err(KernelError::new(
+                ident.span(),
+                format!("cannot assign to read-only parameter '{ident}'"),
+            )),
+            ParamKind::Scalar => Err(KernelError::new(
+                ident.span(),
+                format!("scalar parameters cannot be indexed: '{ident}'"),
+            )),
+            ParamKind::ReduceF64Sum => Err(KernelError::new(
+                ident.span(),
+                format!("reduction parameter '{ident}' only supports +="),
+            )),
+        }
+    }
+
+    fn validate_range_loop(&mut self, for_loop: &ExprForLoop) -> Result<(), KernelError> {
+        let Expr::Range(range) = &*for_loop.expr else {
+            return Err(KernelError::new(
+                for_loop.expr.span(),
+                "nested loops must iterate over an integer range",
+            ));
+        };
+        if !matches!(range.limits, RangeLimits::HalfOpen(_)) {
+            return Err(KernelError::new(
+                range.span(),
+                "nested loops must use a half-open integer range start..end",
+            ));
+        }
+        let (Some(start), Some(end)) = (range.start.as_deref(), range.end.as_deref()) else {
+            return Err(KernelError::new(
+                range.span(),
+                "nested loops must use a half-open integer range start..end",
+            ));
+        };
+        self.validate_index_expr(start, true)?;
+        self.validate_index_expr(end, true)?;
+        let loop_var = loop_variable(for_loop)?;
+        self.locals.push(LocalInfo {
+            name: loop_var.to_string(),
+            mutable: false,
+        });
+        let result = self.validate_block(&for_loop.body);
+        self.locals.pop();
+        result
+    }
+
+    fn validate_expr(&mut self, expr: &Expr) -> Result<(), KernelError> {
+        match expr {
+            Expr::Lit(literal) => match &literal.lit {
+                Lit::Float(_) => Ok(()),
+                _ => Err(KernelError::new(
+                    expr.span(),
+                    "unsupported kernel expression: only f64 literals are allowed",
+                )),
+            },
+            Expr::Paren(paren) => self.validate_expr(&paren.expr),
+            Expr::Call(call) => self.validate_strategy_call(call),
+            Expr::Path(_) => {
+                let ident = simple_ident(expr, "kernel expression")?;
+                if local_mutability(&self.locals, ident).is_some() {
+                    return Ok(());
+                }
+                match find_param(self.params, ident) {
+                    Some(param) if param.kind == ParamKind::Scalar => Ok(()),
+                    Some(param) if param.kind == ParamKind::ReduceF64Sum => Err(KernelError::new(
+                        expr.span(),
+                        format!("reduction parameter '{ident}' cannot be read"),
+                    )),
+                    Some(_) => Err(view_must_be_indexed(expr)),
+                    None => Err(KernelError::new(
+                        expr.span(),
+                        format!("undeclared identifier '{ident}'"),
+                    )),
+                }
+            }
+            Expr::Index(index) => {
+                let base = simple_ident(&index.expr, "kernel expression")?;
+                if local_mutability(&self.locals, base).is_some() {
+                    return Err(KernelError::new(
+                        index.expr.span(),
+                        format!(
+                            "unsupported kernel expression: local variable '{base}' cannot be indexed"
+                        ),
+                    ));
+                }
+                let Some(param) = find_param(self.params, base) else {
+                    return Err(KernelError::new(
+                        index.expr.span(),
+                        format!("undeclared identifier '{base}'"),
+                    ));
+                };
+                if !param.kind.is_indexable_view() {
+                    return Err(KernelError::new(
+                        index.expr.span(),
+                        format!("scalar parameters cannot be indexed: '{base}'"),
+                    ));
+                }
+                self.validate_index_expr(&index.index, false)
+            }
+            Expr::Binary(binary) => {
+                if !is_arithmetic_binary_op(&binary.op) {
+                    return Err(KernelError::new(
+                        expr.span(),
+                        "unsupported kernel expression: only + - * / operators are allowed",
+                    ));
+                }
+                self.validate_expr(&binary.left)?;
+                self.validate_expr(&binary.right)
+            }
+            other => Err(KernelError::new(
+                other.span(),
+                "unsupported kernel expression",
+            )),
+        }
+    }
+
+    fn validate_strategy_call(&mut self, call: &syn::ExprCall) -> Result<(), KernelError> {
+        let Some(strategy) = self.strategy else {
+            return Err(KernelError::new(
+                call.func.span(),
+                "unsupported kernel expression: function calls are not allowed",
+            ));
+        };
+        let Expr::Path(func_path) = &*call.func else {
+            return Err(KernelError::new(
+                call.func.span(),
+                "unsupported kernel expression: expected a strategy call like S::face_value(...)",
+            ));
+        };
+        if func_path.qself.is_some() || func_path.path.segments.len() != 2 {
+            return Err(KernelError::new(
+                func_path.span(),
+                "unsupported kernel expression: expected a strategy call like S::face_value(...)",
+            ));
+        }
+        let type_segment = &func_path.path.segments[0];
+        let method_segment = &func_path.path.segments[1];
+        if type_segment.ident != strategy.type_ident {
+            return Err(KernelError::new(
+                type_segment.ident.span(),
+                format!(
+                    "unsupported call: `{}` is not the kernel strategy type parameter `{}`",
+                    type_segment.ident, strategy.type_ident
+                ),
+            ));
+        }
+        if !matches!(method_segment.arguments, PathArguments::None) {
+            return Err(KernelError::new(
+                method_segment.arguments.span(),
+                "unsupported strategy call: method type arguments are not allowed",
+            ));
+        }
+        let method_name = method_segment.ident.to_string();
+        let Some(method) = strategy
+            .family
+            .methods
+            .iter()
+            .find(|method| method.name == method_name)
+        else {
+            return Err(KernelError::new(
+                method_segment.ident.span(),
+                format!(
+                    "unknown strategy method `{}` on family `{}`",
+                    method_segment.ident, strategy.family.name
+                ),
+            ));
+        };
+        if call.args.len() != method.arity {
+            return Err(KernelError::new(
+                method_segment.ident.span(),
+                format!(
+                    "strategy method `{}` expects {} arguments, got {}",
+                    method.name,
+                    method.arity,
+                    call.args.len()
+                ),
+            ));
+        }
+        for argument in &call.args {
+            self.validate_expr(argument)?;
+        }
+        Ok(())
+    }
+
+    fn validate_index_expr(
+        &mut self,
+        expr: &Expr,
+        allow_integer_literal: bool,
+    ) -> Result<(), KernelError> {
+        match expr {
+            Expr::Path(_) => {
+                let ident = simple_ident(expr, "kernel index")?;
+                if local_mutability(&self.locals, ident).is_some() {
+                    Ok(())
+                } else if find_param(self.params, ident).is_some() {
+                    Err(invalid_index_ident(expr, ident))
+                } else {
+                    Err(KernelError::new(
+                        expr.span(),
+                        format!(
+                            "unsupported kernel index '{ident}': undeclared identifier, expected loop variable or local"
+                        ),
+                    ))
+                }
+            }
+            Expr::Paren(paren) => self.validate_index_expr(&paren.expr, allow_integer_literal),
+            Expr::Lit(literal) => {
+                if allow_integer_literal && matches!(literal.lit, Lit::Int(_)) {
+                    Ok(())
+                } else {
+                    Err(invalid_index_expr(expr))
+                }
+            }
+            Expr::Index(index) => {
+                self.validate_index_view_base(&index.expr)?;
+                self.validate_index_expr(&index.index, true)
+            }
+            Expr::Binary(binary) => {
+                if !is_arithmetic_binary_op(&binary.op) {
+                    return Err(invalid_index_expr(expr));
+                }
+                self.validate_index_expr(&binary.left, true)?;
+                self.validate_index_expr(&binary.right, true)
+            }
+            other => Err(KernelError::new(
+                other.span(),
+                "unsupported kernel index: expected a simple identifier or index expression",
+            )),
+        }
+    }
+
+    fn validate_index_view_base(&self, expr: &Expr) -> Result<(), KernelError> {
+        let ident = simple_ident(expr, "kernel index")?;
+        if local_mutability(&self.locals, ident).is_some() {
+            return Err(KernelError::new(
+                expr.span(),
+                format!("unsupported kernel index: local variable '{ident}' cannot be indexed"),
+            ));
+        }
+        let Some(param) = find_param(self.params, ident) else {
+            return Err(KernelError::new(
+                expr.span(),
+                format!("undeclared identifier '{ident}'"),
+            ));
+        };
+        if param.kind.is_indexable_view() {
+            Ok(())
+        } else if param.kind == ParamKind::Scalar {
+            Err(KernelError::new(
+                expr.span(),
+                format!("scalar parameters cannot be indexed: '{ident}'"),
+            ))
+        } else {
+            Err(KernelError::new(
+                expr.span(),
+                format!("parameter '{ident}' cannot be indexed"),
+            ))
+        }
+    }
+}
 fn local_mutability(locals: &[LocalInfo], ident: &Ident) -> Option<bool> {
     let name = ident.to_string();
     locals

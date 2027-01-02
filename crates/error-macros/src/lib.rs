@@ -1,5 +1,12 @@
 //! Declarative macros for shared error boilerplate.
 
+/// Parse source text into a token stream, reporting lex errors as plain text.
+pub fn parse_token_stream(input: &str) -> Result<proc_macro2::TokenStream, String> {
+    input
+        .parse()
+        .map_err(|error: proc_macro2::LexError| error.to_string())
+}
+
 /// Shared Display and std::error::Error implementations for message errors.
 #[doc(hidden)]
 #[macro_export]

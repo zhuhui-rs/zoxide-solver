@@ -16,12 +16,23 @@ pub fn expect_rejected(input: &str, needle: &str) {
     assert!(message.contains(&needle), "message: {}", err.message());
 }
 
+fn assert_tokens_match(actual: &impl quote::ToTokens, expected: &impl quote::ToTokens) {
+    assert_eq!(quote!(#actual).to_string(), quote!(#expected).to_string());
+}
+
 pub fn assert_signature(item: &syn::ItemFn, expected: &syn::Signature) {
-    let sig = &item.sig;
-    assert_eq!(quote!(#sig).to_string(), quote!(#expected).to_string());
+    assert_tokens_match(&item.sig, expected);
+}
+
+pub fn signature(source: &str) -> syn::Signature {
+    syn::parse_str(source).expect("expected signature must parse")
+}
+
+pub fn block(source: &str) -> syn::Block {
+    syn::parse_str(source).expect("expected block must parse")
 }
 
 pub fn assert_block(item: &syn::ItemFn, expected: &syn::Block) {
-    let block = &item.block;
-    assert_eq!(quote!(#block).to_string(), quote!(#expected).to_string());
+    let actual = &item.block;
+    assert_tokens_match(actual, expected);
 }

@@ -2,7 +2,7 @@ use kernel_front::{expand_kernel, expand_kernel_str, expand_kernel_tokens, Kerne
 use proc_macro2::TokenStream;
 
 mod common;
-use common::{assert_block, assert_signature};
+use common::{assert_block, assert_signature, block, signature};
 
 const AXPY: &str = r#"
 fn axpy(
@@ -28,23 +28,14 @@ fn expands_axpy_to_expected_public_cpu_function() {
     assert!(matches!(&item.vis, syn::Visibility::Public(_)));
     assert_eq!(item.sig.ident, "axpy");
 
-    let expected_sig: syn::Signature = syn::parse_quote!(
-        fn axpy(
-            cells: std::ops::Range<usize>,
-            x: &[f64],
-            y: &[f64],
-            out: &mut [f64],
-            alpha: f64
-        )
+    assert_signature(
+        &item,
+        &signature("fn axpy(cells: std::ops::Range<usize>, x: &[f64], y: &[f64], out: &mut [f64], alpha: f64)"),
     );
-    assert_signature(&item, &expected_sig);
-
-    let expected_block: syn::Block = syn::parse_quote!({
-        for c in cells {
-            out[c] = x[c] + alpha * y[c];
-        }
-    });
-    assert_block(&item, &expected_block);
+    assert_block(
+        &item,
+        &block("{ for c in cells { out[c] = x[c] + alpha * y[c]; } }"),
+    );
     assert_eq!(item.sig.inputs.len(), 5);
 }
 
