@@ -5,7 +5,7 @@ fn dumps_laplace_model_in_stable_equation_view_format() {
     let expected = concat!(
         "name: laplace3d\n",
         "dimension: 3\n",
-        "schema_version: 2\n",
+        "schema_version: 3\n",
         "fields:\n",
         "  #0 U: Scalar\n",
         "vectors:\n",
@@ -24,7 +24,7 @@ fn dumps_empty_model_sections() {
     let expected = concat!(
         "name: empty\n",
         "dimension: 3\n",
-        "schema_version: 2\n",
+        "schema_version: 3\n",
         "fields:\n",
         "  (none)\n",
         "vectors:\n",
@@ -90,4 +90,39 @@ fn dump_multiple_equations_and_call_arguments() {
         "dump: {dump}"
     );
     assert!(dump.contains("  [1] residual = 7.0\n"), "dump: {dump}");
+}
+
+#[test]
+fn dumps_field_tuple_and_grad_component_expressions() {
+    let model = PdeModel::new(
+        "ns_vocab",
+        3,
+        vec![
+            test_support::scalar_field(0, "Ux"),
+            test_support::scalar_field(1, "Uy"),
+            test_support::scalar_field(2, "Uz"),
+            test_support::scalar_field(3, "P"),
+        ],
+        vec![],
+        vec![],
+        vec![
+            Equation::new(PdeExpr::Call(
+                OperatorId::Div,
+                vec![PdeExpr::FieldTuple(vec![
+                    FieldId::new(0),
+                    FieldId::new(1),
+                    FieldId::new(2),
+                ])],
+            )),
+            Equation::new(PdeExpr::Call(
+                OperatorId::Grad,
+                vec![PdeExpr::FieldRef(FieldId::new(3)), PdeExpr::Index(2)],
+            )),
+            Equation::new(PdeExpr::FieldTuple(vec![FieldId::new(0), FieldId::new(99)])),
+        ],
+    );
+    let dump = model.dump();
+    assert!(dump.contains("div((Ux#0, Uy#1, Uz#2))"), "dump: {dump}");
+    assert!(dump.contains("grad(P#3, 2)"), "dump: {dump}");
+    assert!(dump.contains("(Ux#0, <undeclared>#99)"), "dump: {dump}");
 }

@@ -79,10 +79,18 @@ fn format_expr(model: &PdeModel, expr: &PdeExpr) -> String {
     match expr {
         PdeExpr::Const(value) => format!("{value:?}"),
         PdeExpr::FieldRef(id) => lookup_name(&model.fields, id.0, |f| (f.id.0, f.name.as_str())),
+        PdeExpr::FieldTuple(ids) => {
+            let components: Vec<String> = ids
+                .iter()
+                .map(|id| lookup_name(&model.fields, id.0, |f| (f.id.0, f.name.as_str())))
+                .collect();
+            format!("({})", components.join(", "))
+        }
         PdeExpr::ParamRef(id) => {
             lookup_name(&model.parameters, id.0, |p| (p.id.0, p.name.as_str()))
         }
         PdeExpr::VectorRef(id) => lookup_name(&model.vectors, id.0, |v| (v.id.0, v.name.as_str())),
+        PdeExpr::Index(index) => format!("{index}"),
         PdeExpr::Unary(operator, operand) => {
             format!("{}{}", unary_symbol(*operator), format_expr(model, operand))
         }
@@ -131,5 +139,6 @@ fn call_name(operator: OperatorId) -> &'static str {
     match operator {
         OperatorId::Laplacian => "laplacian",
         OperatorId::Div => "div",
+        OperatorId::Grad => "grad",
     }
 }

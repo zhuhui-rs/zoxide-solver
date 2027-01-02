@@ -251,6 +251,7 @@ fn parse_parameters(input: ParseStream<'_>) -> syn::Result<Vec<ParameterDecl>> {
 }
 /// Name-resolution context for equation parsing.
 struct ParseContext<'a> {
+    dimension: usize,
     fields: &'a [FieldDecl],
     vectors: &'a [VectorDecl],
     parameters: &'a [ParameterDecl],
@@ -340,6 +341,11 @@ fn parse_factor(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Resu
     if input.peek(syn::token::Paren) {
         let content;
         parenthesized!(content in input);
+        if content.peek(Ident) && content.peek2(Token![,]) {
+            let components: Punctuated<Ident, Token![,]> = Punctuated::parse_terminated(&content)?;
+            let components: Vec<Ident> = components.into_iter().collect();
+            return resolve_field_tuple(context, &components, "equation");
+        }
         let expr = parse_expr(&content, context)?;
         if !content.is_empty() {
             return Err(syn::Error::new(
@@ -388,11 +394,136 @@ fn parse_factor(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Resu
     ))
 }
 
+enum OperatorArg {
+    Ident(Ident),
+    Tuple(Vec<Ident>),
+    Int(LitInt),
+}
+
+impl OperatorArg {
+    fn span(&self) -> Span {
+        match self {
+            Self::Ident(ident) => ident.span(),
+            Self::Tuple(components) => components
+                .first()
+                .map(Ident::span)
+                .unwrap_or_else(Span::call_site),
+            Self::Int(literal) => literal.span(),
+        }
+    }
+}
+
+impl Parse for OperatorArg {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(syn::token::Paren) {
+            let content;
+            parenthesized!(content in input);
+            let components: Punctuated<Ident, Token![,]> = Punctuated::parse_terminated(&content)?;
+            return Ok(Self::Tuple(components.into_iter().collect()));
+        }
+        if input.peek(LitInt) {
+            return Ok(Self::Int(input.parse()?));
+        }
+        if input.peek(Lit) {
+            let literal: Lit = input.parse()?;
+            return Err(syn::Error::new(
+                literal.span(),
+                "operator argument: expected identifier, field tuple, or non-negative integer index",
+            ));
+        }
+        Ok(Self::Ident(input.parse()?))
+    }
+}
+
+fn resolve_field_tuple(
+    context: &ParseContext<'_>,
+    components: &[Ident],
+    operator: &str,
+) -> syn::Result<PdeExpr> {
+    let span = components
+        .first()
+        .map(Ident::span)
+        .unwrap_or_else(Span::call_site);
+    if components.len() != context.dimension {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "field tuple in {operator} must have {} components, got {}",
+                context.dimension,
+                components.len()
+            ),
+        ));
+    }
+    let mut ids = Vec::with_capacity(components.len());
+    for component in components {
+        let name = component.to_string();
+        let field = context
+            .fields
+            .iter()
+            .find(|field| field.name == name)
+            .ok_or_else(|| {
+                syn::Error::new(
+                    component.span(),
+                    format!("undeclared field `{name}` in field tuple for {operator}"),
+                )
+            })?;
+        ids.push(field.id);
+    }
+    Ok(PdeExpr::FieldTuple(ids))
+}
+
+fn resolve_vector_argument(
+    context: &ParseContext<'_>,
+    argument: &OperatorArg,
+    operator: &str,
+) -> syn::Result<PdeExpr> {
+    match argument {
+        OperatorArg::Ident(ident) => {
+            let name = ident.to_string();
+            if let Some(vector) = context.vectors.iter().find(|vector| vector.name == name) {
+                return Ok(PdeExpr::VectorRef(vector.id));
+            }
+            if context.fields.iter().any(|field| field.name == name) {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    format!(
+                        "{operator} expects a vector group or field tuple as vector argument, `{name}` is a field"
+                    ),
+                ));
+            }
+            Err(syn::Error::new(
+                ident.span(),
+                format!("undeclared vector group `{name}` in {operator}(...)"),
+            ))
+        }
+        OperatorArg::Tuple(components) => resolve_field_tuple(context, components, operator),
+        OperatorArg::Int(literal) => Err(syn::Error::new(
+            literal.span(),
+            format!("{operator} expects a vector group or field tuple as vector argument"),
+        )),
+    }
+}
+
+fn resolve_field_argument<'a>(
+    context: &ParseContext<'a>,
+    argument: &OperatorArg,
+    operator: &str,
+    role: &str,
+) -> syn::Result<&'a FieldDecl> {
+    match argument {
+        OperatorArg::Ident(ident) => resolve_field(context, ident, operator),
+        other => Err(syn::Error::new(
+            other.span(),
+            format!("{operator} expects a field identifier as {role} argument"),
+        )),
+    }
+}
+
 fn parse_operator_call(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
     let operator: Ident = input.parse()?;
     let args;
     parenthesized!(args in input);
-    let args: Punctuated<Ident, Token![,]> = Punctuated::parse_terminated(&args)?;
+    let args: Punctuated<OperatorArg, Token![,]> = Punctuated::parse_terminated(&args)?;
     match operator.to_string().as_str() {
         "laplacian" => {
             if args.len() != 1 {
@@ -405,44 +536,73 @@ fn parse_operator_call(input: ParseStream<'_>, context: &ParseContext<'_>) -> sy
                 ));
             }
             let argument = args.first().expect("laplacian arity checked above");
-            let field = resolve_field(context, argument, "laplacian")?;
+            let field = resolve_field_argument(context, argument, "laplacian", "field")?;
             Ok(PdeExpr::Call(
                 OperatorId::Laplacian,
                 vec![PdeExpr::FieldRef(field.id)],
             ))
         }
-        "div" => {
+        "div" => match args.len() {
+            1 => {
+                let argument = args.first().expect("div arity checked above");
+                let vector = resolve_vector_argument(context, argument, "div")?;
+                Ok(PdeExpr::Call(OperatorId::Div, vec![vector]))
+            }
+            2 => {
+                let mut arguments = args.iter();
+                let field_argument = arguments.next().expect("div arity checked above");
+                let vector_argument = arguments.next().expect("div arity checked above");
+                let field = resolve_field_argument(context, field_argument, "div", "first")?;
+                let vector = resolve_vector_argument(context, vector_argument, "div")?;
+                Ok(PdeExpr::Call(
+                    OperatorId::Div,
+                    vec![PdeExpr::FieldRef(field.id), vector],
+                ))
+            }
+            count => Err(syn::Error::new(
+                operator.span(),
+                format!("div expects 1 or 2 arguments, got {count}"),
+            )),
+        },
+        "grad" => {
             if args.len() != 2 {
                 return Err(syn::Error::new(
                     operator.span(),
-                    format!("div expects exactly 2 arguments, got {}", args.len()),
+                    format!("grad expects exactly 2 arguments, got {}", args.len()),
                 ));
             }
-            let field_argument = args.first().expect("div arity checked above");
-            let vector_argument = args.iter().nth(1).expect("div arity checked above");
-            let field = resolve_field(context, field_argument, "div")?;
-            let vector_name = vector_argument.to_string();
-            if let Some(vector) = context
-                .vectors
-                .iter()
-                .find(|vector| vector.name == vector_name)
-            {
-                return Ok(PdeExpr::Call(
-                    OperatorId::Div,
-                    vec![PdeExpr::FieldRef(field.id), PdeExpr::VectorRef(vector.id)],
-                ));
-            }
-            if context.fields.iter().any(|field| field.name == vector_name) {
+            let first = args.first().expect("grad arity checked above");
+            let second = args.iter().nth(1).expect("grad arity checked above");
+            let field = resolve_field_argument(context, first, "grad", "field")?;
+            let component = match second {
+                OperatorArg::Int(literal) => literal
+                    .base10_digits()
+                    .parse::<usize>()
+                    .map_err(|_| {
+                        syn::Error::new(
+                            literal.span(),
+                            "grad expects a non-negative integer component index as second argument",
+                        )
+                    })?,
+                other => {
+                    return Err(syn::Error::new(
+                        other.span(),
+                        "grad expects a non-negative integer component index as second argument",
+                    ));
+                }
+            };
+            if component >= context.dimension {
                 return Err(syn::Error::new(
-                    vector_argument.span(),
+                    operator.span(),
                     format!(
-                        "div expects a vector group as second argument, `{vector_name}` is a field"
+                        "grad component index {component} out of range for dimension {}",
+                        context.dimension
                     ),
                 ));
             }
-            Err(syn::Error::new(
-                vector_argument.span(),
-                format!("undeclared vector group `{vector_name}`"),
+            Ok(PdeExpr::Call(
+                OperatorId::Grad,
+                vec![PdeExpr::FieldRef(field.id), PdeExpr::Index(component)],
             ))
         }
         other => Err(syn::Error::new(
@@ -499,6 +659,7 @@ pub fn parse_pde_tokens(tokens: TokenStream) -> Result<PdeModel, PdeError> {
         .equation
         .ok_or_else(|| PdeError::new(Span::call_site(), "missing required section `equation`"))?;
     let context = ParseContext {
+        dimension,
         fields: &fields,
         vectors: &vectors,
         parameters: &parameters,
@@ -613,8 +774,16 @@ fn expr_to_tokens(expr: &PdeExpr) -> TokenStream {
     match expr {
         PdeExpr::Const(value) => quote!(::pde_model::PdeExpr::Const(#value)),
         PdeExpr::FieldRef(id) => id_ref_to_tokens("FieldRef", "FieldId", id.0),
+        PdeExpr::FieldTuple(ids) => {
+            let ids = ids.iter().map(|id| {
+                let id = id.0;
+                quote!(::pde_model::FieldId::new(#id))
+            });
+            quote!(::pde_model::PdeExpr::FieldTuple(::std::vec![#(#ids),*]))
+        }
         PdeExpr::ParamRef(id) => id_ref_to_tokens("ParamRef", "ParamId", id.0),
         PdeExpr::VectorRef(id) => id_ref_to_tokens("VectorRef", "VectorId", id.0),
+        PdeExpr::Index(index) => quote!(::pde_model::PdeExpr::Index(#index)),
         PdeExpr::Unary(operator, operand) => {
             let operator = unary_to_tokens(*operator);
             let operand = expr_to_tokens(operand);
@@ -654,7 +823,7 @@ macro_rules! enum_to_tokens {
 
 enum_to_tokens!(unary_to_tokens, UnaryOp, Neg);
 enum_to_tokens!(binary_to_tokens, BinaryOp, Add, Sub, Mul, Div);
-enum_to_tokens!(operator_to_tokens, OperatorId, Laplacian, Div);
+enum_to_tokens!(operator_to_tokens, OperatorId, Laplacian, Div, Grad);
 
 #[cfg(test)]
 mod tests {
