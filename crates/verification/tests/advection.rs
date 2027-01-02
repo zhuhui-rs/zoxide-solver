@@ -17,24 +17,6 @@ fn analytic(x: f64) -> f64 {
     ((PE * x).exp() - 1.0) / (PE.exp() - 1.0)
 }
 
-const REVERSED_BOUNDARIES: &str = r#"[boundaries.right]
-kind = "dirichlet"
-
-[boundaries.right.values]
-T = 1.0
-
-[boundaries.left]
-kind = "neumann"
-
-[boundaries.left.values]
-T = 0.0
-
-[boundaries.other]
-kind = "neumann"
-
-[boundaries.other.values]
-T = 0.0"#;
-
 fn solve_case(case: CaseConfig, cells: [u32; 3]) -> (SteadySolution, ValidatedGeometry) {
     let resolved: ResolvedProblem = resolve_problem(
         advection_diffusion() as PdeModel,
@@ -145,7 +127,11 @@ fn advection_acceptance_l2_order_conservation_determinism() {
 }
 
 fn solve_with_velocity(velocity: [f64; 3]) -> (SteadySolution, ValidatedGeometry) {
-    let text = test_support::advection_case_text(Some(velocity), REVERSED_BOUNDARIES, "out.vtk");
+    let text = test_support::advection_case_text(
+        Some(velocity),
+        test_support::REVERSED_BOUNDARIES,
+        "out.vtk",
+    );
     let case = test_support::parse_case_config(&text);
     solve_case(case, [4, 2, 2])
 }
