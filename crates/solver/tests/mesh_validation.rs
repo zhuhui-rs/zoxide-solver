@@ -299,6 +299,15 @@ fn geometry_rejects_negative_cell_volume() {
 }
 
 #[test]
+fn rejects_cell_ids_that_cannot_be_contiguous_without_large_allocation() {
+    let mut mesh = cube(1);
+    mesh.owner[0] = 1_000_000;
+    let err = MeshTopologyValidator::validate(mesh)
+        .expect_err("oversized cell id must be rejected before allocation");
+    test_support::assert_error_contains!(err, "out of range");
+}
+
+#[test]
 fn error_types_expose_message_display_and_std_error() {
     let topology_err = MeshTopologyValidator::validate(cube(1))
         .and_then(|mut topology| {

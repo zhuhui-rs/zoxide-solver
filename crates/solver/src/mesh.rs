@@ -121,14 +121,27 @@ fn validate_topology(mesh: MeshData) -> Result<TopologyValidatedMesh, MeshValida
         )));
     }
 
-    let n_cells = mesh
+    let max_cell_id = mesh
         .owner
         .iter()
         .chain(mesh.neighbour.iter())
         .copied()
-        .max()
-        .map(|max| max as usize + 1)
-        .unwrap_or(0);
+        .max();
+    let n_cells = match max_cell_id {
+        Some(max) => {
+            let required = (max as usize)
+                .checked_add(1)
+                .ok_or_else(|| MeshValidationError::new(format!("cell id {max} out of range")))?;
+            let reference_count = mesh.owner.len() + n_internal;
+            if required > reference_count {
+                return Err(MeshValidationError::new(format!(
+                    "cell id {max} out of range: {required} contiguous cells required but only {reference_count} face-cell references exist"
+                )));
+            }
+            required
+        }
+        None => 0,
+    };
     let mut seen_cells = vec![false; n_cells];
     for &cell in mesh.owner.iter().chain(mesh.neighbour.iter()) {
         seen_cells[cell as usize] = true;
