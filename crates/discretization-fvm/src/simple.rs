@@ -8,9 +8,11 @@
 use std::collections::BTreeMap;
 
 use fvm_kernels::{
-    assemble_convection_internal_faces__first_order_upwind, assemble_internal_faces,
-    assemble_momentum_dirichlet_boundary__first_order_upwind, correct_cell_velocity,
-    correct_mass_flux_internal_faces, relax_momentum, rhie_chow_flux_internal_faces,
+    assemble_boundary_diagonal, assemble_convection_internal_faces__first_order_upwind,
+    assemble_internal_faces, assemble_momentum_dirichlet_boundary__first_order_upwind,
+    assemble_momentum_neumann_boundary, correct_cell_velocity, correct_mass_flux_internal_faces,
+    correct_pressure_boundary_flux, relax_momentum, rhie_chow_flux_internal_faces,
+    rhie_chow_pressure_boundary_flux,
 };
 use linalg::{norm, BlockCsrMatrix, BlockCsrPattern};
 use solver::binding::ResolvedProblem;
@@ -84,6 +86,19 @@ impl FlowPatchBoundary {
                 FieldBoundary::dirichlet(velocity[2]),
             ],
             pressure: FieldBoundary::neumann(0.0),
+        }
+    }
+
+    /// Fixed-pressure boundary with zero-gradient (Neumann) velocity, used by
+    /// pressure inlets/outlets.
+    pub fn pressure_dirichlet(pressure: f64) -> Self {
+        Self {
+            velocity: [
+                FieldBoundary::neumann(0.0),
+                FieldBoundary::neumann(0.0),
+                FieldBoundary::neumann(0.0),
+            ],
+            pressure: FieldBoundary::dirichlet(pressure),
         }
     }
 }
@@ -176,8 +191,7 @@ pub struct NsDiscreteProblem {
     pub n_cells: usize,
     pub n_internal_faces: usize,
     settings: SimpleSettings,
-    pressure_reference_cell: usize,
-    pressure_reference_value: f64,
+    pressure_reference: Option<PressureReference>,
     wls: WlsGradientGeometry,
     momentum_pattern: BlockCsrPattern,
     pressure_pattern: BlockCsrPattern,
@@ -200,6 +214,22 @@ pub struct NsDiscreteProblem {
     boundary_velocity_y: Vec<f64>,
     boundary_velocity_z: Vec<f64>,
     boundary_mass_flux: Vec<f64>,
+    pressure_boundary_owner: Vec<usize>,
+    pressure_boundary_area: Vec<f64>,
+    pressure_boundary_area_x: Vec<f64>,
+    pressure_boundary_area_y: Vec<f64>,
+    pressure_boundary_area_z: Vec<f64>,
+    pressure_boundary_distance: Vec<f64>,
+    pressure_boundary_value: Vec<f64>,
+}
+
+/// Primitive patch role accepted by the SIMPLE core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatchKind {
+    /// Velocity Dirichlet with zero-gradient (Neumann) pressure.
+    VelocityDirichlet,
+    /// Zero-gradient (Neumann) velocity with fixed Dirichlet pressure.
+    PressureDirichlet,
 }
 
 impl NsDiscreteProblem {
@@ -214,11 +244,19 @@ impl NsDiscreteProblem {
         let n_cells = topology.n_cells;
         let n_internal = topology.n_internal_faces;
 
-        let pressure_reference = validate_settings(&settings, n_cells)?;
         validate_patch_names(mesh, boundaries)?;
-        for (patch_name, boundary) in boundaries {
-            validate_patch_boundary(patch_name, boundary)?;
-        }
+        let patch_kinds: Vec<PatchKind> = mesh
+            .boundaries
+            .iter()
+            .map(|patch| {
+                let boundary = boundaries
+                    .get(&patch.name)
+                    .expect("validated boundary map covers every patch");
+                validate_patch_boundary(&patch.name, boundary)
+            })
+            .collect::<Result<_, _>>()?;
+        let has_pressure_boundaries = patch_kinds.contains(&PatchKind::PressureDirichlet);
+        let pressure_reference = validate_settings(&settings, n_cells, has_pressure_boundaries)?;
 
         let wls = WlsGradientGeometry::build(geometry)
             .map_err(|error| SimpleError::new(error.message()))?;
@@ -282,33 +320,58 @@ impl NsDiscreteProblem {
         let mut boundary_owner = Vec::new();
         let [mut boundary_diffusion, mut boundary_velocity_x, mut boundary_velocity_y, mut boundary_velocity_z, mut boundary_mass_flux] =
             empty_vecs::<f64, 5>(0);
+        let mut pressure_boundary_owner = Vec::new();
+        let [mut pressure_boundary_area, mut pressure_boundary_area_x, mut pressure_boundary_area_y, mut pressure_boundary_area_z, mut pressure_boundary_distance, mut pressure_boundary_value] =
+            empty_vecs::<f64, 6>(0);
 
-        for patch in &mesh.boundaries {
+        for (patch, patch_kind) in mesh.boundaries.iter().zip(patch_kinds.iter()) {
             let boundary = boundaries
                 .get(&patch.name)
                 .expect("validated boundary map covers every patch");
             let start = patch.start_face as usize;
             let end = start + patch.n_faces as usize;
-            let vx = boundary.velocity[0].value;
-            let vy = boundary.velocity[1].value;
-            let vz = boundary.velocity[2].value;
-            for face in start..end {
-                let owner = mesh.owner[face] as usize;
-                let area_vector = geometry.face_area_vectors[face];
-                let area = vector_length(area_vector);
-                let distance = vector_length(subtract3(
-                    geometry.face_centers[face],
-                    geometry.cell_centers[owner],
-                ));
-                boundary_owner.push(owner);
-                boundary_diffusion.push(settings.viscosity * area / distance);
-                boundary_velocity_x.push(vx);
-                boundary_velocity_y.push(vy);
-                boundary_velocity_z.push(vz);
-                boundary_mass_flux.push(
-                    settings.density
-                        * (vx * area_vector[0] + vy * area_vector[1] + vz * area_vector[2]),
-                );
+            match patch_kind {
+                PatchKind::VelocityDirichlet => {
+                    let vx = boundary.velocity[0].value;
+                    let vy = boundary.velocity[1].value;
+                    let vz = boundary.velocity[2].value;
+                    for face in start..end {
+                        let owner = mesh.owner[face] as usize;
+                        let area_vector = geometry.face_area_vectors[face];
+                        let area = vector_length(area_vector);
+                        let distance = vector_length(subtract3(
+                            geometry.face_centers[face],
+                            geometry.cell_centers[owner],
+                        ));
+                        boundary_owner.push(owner);
+                        boundary_diffusion.push(settings.viscosity * area / distance);
+                        boundary_velocity_x.push(vx);
+                        boundary_velocity_y.push(vy);
+                        boundary_velocity_z.push(vz);
+                        boundary_mass_flux.push(
+                            settings.density
+                                * (vx * area_vector[0] + vy * area_vector[1] + vz * area_vector[2]),
+                        );
+                    }
+                }
+                PatchKind::PressureDirichlet => {
+                    for face in start..end {
+                        let owner = mesh.owner[face] as usize;
+                        let area_vector = geometry.face_area_vectors[face];
+                        let area = vector_length(area_vector);
+                        let distance = vector_length(subtract3(
+                            geometry.face_centers[face],
+                            geometry.cell_centers[owner],
+                        ));
+                        pressure_boundary_owner.push(owner);
+                        pressure_boundary_area.push(area);
+                        pressure_boundary_area_x.push(area_vector[0]);
+                        pressure_boundary_area_y.push(area_vector[1]);
+                        pressure_boundary_area_z.push(area_vector[2]);
+                        pressure_boundary_distance.push(distance);
+                        pressure_boundary_value.push(boundary.pressure.value);
+                    }
+                }
             }
         }
 
@@ -316,8 +379,7 @@ impl NsDiscreteProblem {
             n_cells,
             n_internal_faces: n_internal,
             settings,
-            pressure_reference_cell: pressure_reference.cell,
-            pressure_reference_value: pressure_reference.value,
+            pressure_reference,
             wls,
             momentum_pattern,
             pressure_pattern,
@@ -340,6 +402,13 @@ impl NsDiscreteProblem {
             boundary_velocity_y,
             boundary_velocity_z,
             boundary_mass_flux,
+            pressure_boundary_owner,
+            pressure_boundary_area,
+            pressure_boundary_area_x,
+            pressure_boundary_area_y,
+            pressure_boundary_area_z,
+            pressure_boundary_distance,
+            pressure_boundary_value,
         })
     }
 
@@ -355,21 +424,105 @@ impl NsDiscreteProblem {
             .map_err(|error| SimpleError::new(error.message()))
     }
 
+    /// Pressure-boundary conductances `rho * D_P * |A| / d_b` at the current
+    /// momentum inverse diagonal `d_momentum`.
+    pub fn pressure_boundary_conductance(
+        &self,
+        d_momentum: &[f64],
+    ) -> Result<Vec<f64>, SimpleError> {
+        if d_momentum.len() != self.n_cells {
+            return Err(SimpleError::new(format!(
+                "d_momentum length {} does not match n_cells {}",
+                d_momentum.len(),
+                self.n_cells
+            )));
+        }
+        let mut conductance = Vec::with_capacity(self.pressure_boundary_owner.len());
+        for index in 0..self.pressure_boundary_owner.len() {
+            let owner = self.pressure_boundary_owner[index];
+            conductance.push(
+                self.settings.density * d_momentum[owner] * self.pressure_boundary_area[index]
+                    / self.pressure_boundary_distance[index],
+            );
+        }
+        Ok(conductance)
+    }
+
+    /// Rhie-Chow base mass flux on pressure-Dirichlet boundary faces.
+    pub fn compute_pressure_boundary_flux(
+        &self,
+        fields: &FlowFields,
+        gradient: &CellGradient,
+        d_momentum: &[f64],
+    ) -> Result<Vec<f64>, SimpleError> {
+        validate_fields(fields, self.n_cells)?;
+        if gradient.x.len() != self.n_cells
+            || gradient.y.len() != self.n_cells
+            || gradient.z.len() != self.n_cells
+        {
+            return Err(SimpleError::new(
+                "pressure gradient length does not match n_cells",
+            ));
+        }
+        let conductance = self.pressure_boundary_conductance(d_momentum)?;
+        let mut flux = vec![0.0; self.pressure_boundary_owner.len()];
+        rhie_chow_pressure_boundary_flux(
+            0..self.pressure_boundary_owner.len(),
+            &self.pressure_boundary_owner,
+            &self.pressure_boundary_area_x,
+            &self.pressure_boundary_area_y,
+            &self.pressure_boundary_area_z,
+            &conductance,
+            d_momentum,
+            &self.pressure_boundary_value,
+            self.settings.density,
+            &fields.pressure,
+            &gradient.x,
+            &gradient.y,
+            &gradient.z,
+            &fields.velocity[0],
+            &fields.velocity[1],
+            &fields.velocity[2],
+            &mut flux,
+        );
+        Ok(flux)
+    }
+
     /// Assemble the shared momentum matrix and three RHS arrays for one outer iteration.
+    ///
+    /// Closed-domain problems (velocity-Dirichlet boundaries only) can use
+    /// this shorthand; pressure-boundary problems must call
+    /// [`Self::assemble_momentum_with_boundaries`] with explicit boundary flux.
     pub fn assemble_momentum(
         &self,
         fields: &FlowFields,
         mass_flux: &[f64],
     ) -> Result<MomentumSystem, SimpleError> {
+        if !self.pressure_boundary_owner.is_empty() {
+            return Err(SimpleError::new(
+                "pressure-boundary SIMPLE problems require pressure boundary flux; use assemble_momentum_with_boundaries",
+            ));
+        }
+        self.assemble_momentum_with_boundaries(fields, mass_flux, &[])
+    }
+
+    /// Assemble momentum using explicit pressure-Dirichlet boundary mass fluxes.
+    pub fn assemble_momentum_with_boundaries(
+        &self,
+        fields: &FlowFields,
+        mass_flux: &[f64],
+        pressure_boundary_flux: &[f64],
+    ) -> Result<MomentumSystem, SimpleError> {
         validate_fields(fields, self.n_cells)?;
         let gradient = self.compute_gradient(&fields.pressure)?;
-        self.assemble_momentum_with_gradient(fields, mass_flux, &gradient)
+        self.assemble_momentum_with_gradient(fields, mass_flux, pressure_boundary_flux, &gradient)
     }
 
     fn assemble_momentum_with_gradient(
         &self,
         fields: &FlowFields,
         mass_flux: &[f64],
+        pressure_boundary_flux: &[f64],
         gradient: &CellGradient,
     ) -> Result<MomentumSystem, SimpleError> {
         if mass_flux.len() != self.n_internal_faces {
@@ -377,6 +530,13 @@ impl NsDiscreteProblem {
                 "internal mass flux length {} does not match n_internal_faces {}",
                 mass_flux.len(),
                 self.n_internal_faces
+            )));
+        }
+        if pressure_boundary_flux.len() != self.pressure_boundary_owner.len() {
+            return Err(SimpleError::new(format!(
+                "pressure boundary flux length {} does not match pressure boundary faces {}",
+                pressure_boundary_flux.len(),
+                self.pressure_boundary_owner.len()
             )));
         }
         let n_cells = self.n_cells;
@@ -419,6 +579,13 @@ impl NsDiscreteProblem {
             &mut rhs_x,
             &mut rhs_y,
             &mut rhs_z,
+        );
+        assemble_momentum_neumann_boundary(
+            0..self.pressure_boundary_owner.len(),
+            &self.pressure_boundary_owner,
+            pressure_boundary_flux,
+            &self.diag_slot,
+            &mut values,
         );
         relax_momentum(
             0..n_cells,
@@ -515,7 +682,9 @@ impl NsDiscreteProblem {
     pub fn assemble_pressure_correction(
         &self,
         face_g: &[f64],
+        pressure_boundary_g: &[f64],
         internal_flux: &[f64],
+        pressure_boundary_flux: &[f64],
     ) -> Result<PressureCorrectionSystem, SimpleError> {
         if face_g.len() != self.n_internal_faces {
             return Err(SimpleError::new(format!(
@@ -524,11 +693,25 @@ impl NsDiscreteProblem {
                 self.n_internal_faces
             )));
         }
+        if pressure_boundary_g.len() != self.pressure_boundary_owner.len() {
+            return Err(SimpleError::new(format!(
+                "pressure boundary conductance length {} does not match pressure boundary faces {}",
+                pressure_boundary_g.len(),
+                self.pressure_boundary_owner.len()
+            )));
+        }
         if internal_flux.len() != self.n_internal_faces {
             return Err(SimpleError::new(format!(
                 "internal flux length {} does not match n_internal_faces {}",
                 internal_flux.len(),
                 self.n_internal_faces
+            )));
+        }
+        if pressure_boundary_flux.len() != self.pressure_boundary_owner.len() {
+            return Err(SimpleError::new(format!(
+                "pressure boundary flux length {} does not match pressure boundary faces {}",
+                pressure_boundary_flux.len(),
+                self.pressure_boundary_owner.len()
             )));
         }
         let n_cells = self.n_cells;
@@ -541,6 +724,13 @@ impl NsDiscreteProblem {
             &self.diag_slot,
             &self.owner_offdiag_slot,
             &self.neighbour_offdiag_slot,
+            &mut values,
+        );
+        assemble_boundary_diagonal(
+            0..self.pressure_boundary_owner.len(),
+            &self.pressure_boundary_owner,
+            pressure_boundary_g,
+            &self.diag_slot,
             &mut values,
         );
 
@@ -557,32 +747,39 @@ impl NsDiscreteProblem {
         for (index, &owner) in self.boundary_owner.iter().enumerate() {
             continuity[owner] += self.boundary_mass_flux[index];
         }
+        for (index, &owner) in self.pressure_boundary_owner.iter().enumerate() {
+            continuity[owner] += pressure_boundary_flux[index];
+        }
         let mut rhs: Vec<f64> = continuity.iter().map(|value| -value).collect();
 
-        // Pin p' = 0 at the reference cell (symmetric row/column elimination).
-        let reference = self.pressure_reference_cell;
-        let row_offsets = self.pressure_pattern.row_offsets();
-        let col_indices = self.pressure_pattern.col_indices();
-        let mut diagonal_slot = None;
-        for slot in row_offsets[reference]..row_offsets[reference + 1] {
-            if col_indices[slot] == reference {
-                diagonal_slot = Some(slot);
-            } else {
-                values[slot] = 0.0;
-            }
-        }
-        for row in 0..n_cells {
-            if row == reference {
-                continue;
-            }
-            for slot in row_offsets[row]..row_offsets[row + 1] {
+        // Closed domains pin p' = 0 at the reference cell (symmetric
+        // row/column elimination). Open domains with pressure-Dirichlet
+        // boundaries are already nonsingular.
+        if let Some(reference) = self.pressure_reference {
+            let reference = reference.cell;
+            let row_offsets = self.pressure_pattern.row_offsets();
+            let col_indices = self.pressure_pattern.col_indices();
+            let mut diagonal_slot = None;
+            for slot in row_offsets[reference]..row_offsets[reference + 1] {
                 if col_indices[slot] == reference {
+                    diagonal_slot = Some(slot);
+                } else {
                     values[slot] = 0.0;
                 }
             }
+            for row in 0..n_cells {
+                if row == reference {
+                    continue;
+                }
+                for slot in row_offsets[row]..row_offsets[row + 1] {
+                    if col_indices[slot] == reference {
+                        values[slot] = 0.0;
+                    }
+                }
+            }
+            values[diagonal_slot.expect("pattern contains reference diagonal")] = 1.0;
+            rhs[reference] = 0.0;
         }
-        values[diagonal_slot.expect("pattern contains reference diagonal")] = 1.0;
-        rhs[reference] = 0.0;
 
         let matrix = build_matrix(self.pressure_pattern.clone(), values)?;
         Ok(PressureCorrectionSystem {
@@ -718,11 +915,9 @@ impl SimpleSolve {
             workspace,
         } = view.split();
         validate_fields(fields, problem.n_cells)?;
-        shift_pressure_reference(
-            &mut fields.pressure,
-            problem.pressure_reference_cell,
-            problem.pressure_reference_value,
-        );
+        if let Some(reference) = problem.pressure_reference {
+            shift_pressure_reference(&mut fields.pressure, reference.cell, reference.value);
+        }
         let n_cells = problem.n_cells;
         let n_internal = problem.n_internal_faces;
         let settings = &problem.settings;
@@ -732,6 +927,8 @@ impl SimpleSolve {
         workspace.internal_flux = problem
             .compute_rhie_chow_flux(fields, &grad_p_initial, &zero_d)?
             .internal_flux;
+        let mut pressure_boundary_flux =
+            problem.compute_pressure_boundary_flux(fields, &grad_p_initial, &zero_d)?;
 
         let mut momentum_residual_history = Vec::new();
         let mut continuity_residual_history = Vec::new();
@@ -746,6 +943,7 @@ impl SimpleSolve {
             let momentum = problem.assemble_momentum_with_gradient(
                 fields,
                 &workspace.internal_flux,
+                &pressure_boundary_flux,
                 &gradient,
             )?;
 
@@ -792,8 +990,15 @@ impl SimpleSolve {
 
             let rhie = problem.compute_rhie_chow_flux(fields, &gradient, &d_momentum)?;
             workspace.internal_flux = rhie.internal_flux.clone();
-            let pressure_system =
-                problem.assemble_pressure_correction(&rhie.face_g, &workspace.internal_flux)?;
+            let pressure_boundary_g = problem.pressure_boundary_conductance(&d_momentum)?;
+            pressure_boundary_flux =
+                problem.compute_pressure_boundary_flux(fields, &gradient, &d_momentum)?;
+            let pressure_system = problem.assemble_pressure_correction(
+                &rhie.face_g,
+                &pressure_boundary_g,
+                &workspace.internal_flux,
+                &pressure_boundary_flux,
+            )?;
             let continuity_residual = norm(&pressure_system.continuity);
 
             momentum_residual_history.push(momentum_residual);
@@ -836,11 +1041,9 @@ impl SimpleSolve {
             for (pressure, &correction) in fields.pressure.iter_mut().zip(&p_correction) {
                 *pressure += settings.pressure_relaxation * correction;
             }
-            shift_pressure_reference(
-                &mut fields.pressure,
-                problem.pressure_reference_cell,
-                problem.pressure_reference_value,
-            );
+            if let Some(reference) = problem.pressure_reference {
+                shift_pressure_reference(&mut fields.pressure, reference.cell, reference.value);
+            }
 
             let grad_p_correction = problem.compute_gradient(&p_correction)?;
             let [ux, uy, uz] = &mut fields.velocity;
@@ -861,6 +1064,13 @@ impl SimpleSolve {
                 &p_correction,
                 &mut workspace.internal_flux,
                 &problem.internal_neighbour,
+            );
+            correct_pressure_boundary_flux(
+                0..problem.pressure_boundary_owner.len(),
+                &problem.pressure_boundary_owner,
+                &pressure_boundary_g,
+                &p_correction,
+                &mut pressure_boundary_flux,
             );
         }
 
@@ -939,7 +1149,8 @@ fn validate_fields(fields: &FlowFields, n_cells: usize) -> Result<(), SimpleErro
 fn validate_settings(
     settings: &SimpleSettings,
     n_cells: usize,
-) -> Result<PressureReference, SimpleError> {
+    has_pressure_boundaries: bool,
+) -> Result<Option<PressureReference>, SimpleError> {
     if !settings.density.is_finite() || settings.density <= 0.0 {
         return Err(SimpleError::new(format!(
             "invalid density {}: must be finite and positive",
@@ -1011,24 +1222,29 @@ fn validate_settings(
             "invalid pressure_solver method: SPD pressure correction matrix requires pcg",
         ));
     }
-    let Some(reference) = settings.pressure_reference else {
-        return Err(SimpleError::new(
+    if let Some(reference) = settings.pressure_reference {
+        if reference.cell >= n_cells {
+            return Err(SimpleError::new(format!(
+                "pressure reference cell {} out of range for {n_cells} cells",
+                reference.cell
+            )));
+        }
+        if !reference.value.is_finite() {
+            return Err(SimpleError::new(format!(
+                "pressure reference value {} must be finite",
+                reference.value
+            )));
+        }
+    }
+    match (has_pressure_boundaries, settings.pressure_reference) {
+        (true, Some(_)) => Err(SimpleError::new(
+            "pressure reference must not be set when pressure Dirichlet boundaries are present",
+        )),
+        (false, None) => Err(SimpleError::new(
             "pressure reference is required for the closed-domain SIMPLE core",
-        ));
-    };
-    if reference.cell >= n_cells {
-        return Err(SimpleError::new(format!(
-            "pressure reference cell {} out of range for {n_cells} cells",
-            reference.cell
-        )));
+        )),
+        (_, reference) => Ok(reference),
     }
-    if !reference.value.is_finite() {
-        return Err(SimpleError::new(format!(
-            "pressure reference value {} must be finite",
-            reference.value
-        )));
-    }
-    Ok(reference)
 }
 
 fn validate_patch_names(
@@ -1061,7 +1277,7 @@ fn validate_patch_names(
 fn validate_patch_boundary(
     patch_name: &str,
     boundary: &FlowPatchBoundary,
-) -> Result<(), SimpleError> {
+) -> Result<PatchKind, SimpleError> {
     let first_kind = boundary.velocity[0].kind;
     if boundary
         .velocity
@@ -1072,11 +1288,6 @@ fn validate_patch_boundary(
             "boundary patch `{patch_name}` must use the same velocity boundary type for all components (shared momentum matrix)"
         )));
     }
-    if first_kind != BoundaryKind::Dirichlet {
-        return Err(SimpleError::new(format!(
-            "boundary patch `{patch_name}`: SIMPLE core currently supports velocity Dirichlet boundary conditions only"
-        )));
-    }
     for (component, condition) in boundary.velocity.iter().enumerate() {
         if !condition.value.is_finite() {
             return Err(SimpleError::new(format!(
@@ -1085,12 +1296,43 @@ fn validate_patch_boundary(
             )));
         }
     }
-    if boundary.pressure.kind != BoundaryKind::Neumann || boundary.pressure.value != 0.0 {
+    if !boundary.pressure.value.is_finite() {
         return Err(SimpleError::new(format!(
-            "boundary patch `{patch_name}`: SIMPLE core supports only zero-gradient Neumann pressure boundary conditions"
+            "boundary patch `{patch_name}` pressure value {} must be finite",
+            boundary.pressure.value
         )));
     }
-    Ok(())
+    match first_kind {
+        BoundaryKind::Dirichlet => {
+            if boundary.pressure.kind != BoundaryKind::Neumann || boundary.pressure.value != 0.0 {
+                return Err(SimpleError::new(format!(
+                    "boundary patch `{patch_name}`: velocity Dirichlet boundary requires a zero-gradient Neumann pressure boundary condition"
+                )));
+            }
+            Ok(PatchKind::VelocityDirichlet)
+        }
+        BoundaryKind::Neumann => {
+            if boundary
+                .velocity
+                .iter()
+                .any(|component| component.value != 0.0)
+            {
+                return Err(SimpleError::new(format!(
+                    "boundary patch `{patch_name}`: velocity Neumann boundary supports zero gradient only"
+                )));
+            }
+            if boundary.pressure.kind != BoundaryKind::Dirichlet {
+                return Err(SimpleError::new(format!(
+                    "boundary patch `{patch_name}`: velocity Neumann boundary requires a Dirichlet pressure condition"
+                )));
+            }
+            Ok(PatchKind::PressureDirichlet)
+        }
+        other => Err(SimpleError::new(format!(
+            "boundary patch `{patch_name}`: unsupported velocity boundary kind `{}` in SIMPLE core (expected dirichlet or neumann)",
+            other.as_str()
+        ))),
+    }
 }
 
 #[cfg(test)]
