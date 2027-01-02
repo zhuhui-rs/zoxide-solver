@@ -23,18 +23,19 @@ jobs:
 
     steps:
       - name: Checkout solver
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: zoxide-solver
 
       - name: Checkout mesh generation dependency
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: zhuhui-rs/zoxide-mesh-generation
+          ref: 804c396ffd82bfb987ba8a650361ce832518dff8
           path: zoxide-mesh-generation
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: zoxide-solver -> target
 
@@ -54,7 +55,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2
         with:
           tool: cargo-llvm-cov
 
