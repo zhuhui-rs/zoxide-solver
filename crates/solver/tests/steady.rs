@@ -60,9 +60,12 @@ fn steady_linear_solve_forwards_solver_config_and_not_converged_flag() {
     let result = SteadyLinearSolve
         .solve_linear(&matrix, &rhs, &cfg)
         .expect("iteration limit is not a hard error");
-    assert!(!result.converged);
-    assert_eq!(result.iterations, 1);
-    assert!(result.residual_history.len() >= 2);
+    test_support::assert_iteration_limit(
+        result.converged,
+        result.iterations,
+        result.residual_history.len(),
+        1,
+    );
 }
 
 #[test]

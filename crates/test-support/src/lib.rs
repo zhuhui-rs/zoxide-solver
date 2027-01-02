@@ -4,21 +4,85 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use discretization_fvm::{DiscretizationError, FvmDiscretization};
 use linalg::{BlockCsrMatrix, BlockCsrPattern};
 use mesh_core::NodeCoords;
 use mesh_gen::{generate_hex_box, HexParams};
 use mesh_toml::write_mesh_toml_file;
 use pde_model::{
     BinaryOp, Equation, FieldDecl, FieldId, FieldKind, OperatorId, ParamId, ParameterDecl, PdeExpr,
-    PdeModel, ScalarType, VectorDecl, VectorId,
+    PdeModel, ScalarType, UnaryOp, VectorDecl, VectorId,
 };
 use solver::binding::{resolve_problem, ResolvedProblem};
 use solver::case_config::{parse_case_config_str, CaseConfig};
 use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
 
+/// Negate an expression.
+pub fn neg_expr(operand: PdeExpr) -> PdeExpr {
+    PdeExpr::Unary(UnaryOp::Neg, Box::new(operand))
+}
+
+/// Combine two expressions with a binary operator.
+pub fn binary_expr(operator: BinaryOp, lhs: PdeExpr, rhs: PdeExpr) -> PdeExpr {
+    PdeExpr::Binary(operator, Box::new(lhs), Box::new(rhs))
+}
+
 /// Laplacian operator applied to a field.
 pub fn laplacian_call(field: FieldId) -> PdeExpr {
     PdeExpr::Call(OperatorId::Laplacian, vec![PdeExpr::FieldRef(field)])
+}
+
+/// Single-field model whose only equation uses `residual`.
+pub fn single_field_model(name: &str, field_name: &str, residual: PdeExpr) -> PdeModel {
+    PdeModel::new(
+        name,
+        3,
+        vec![scalar_field(0, field_name)],
+        vec![],
+        vec![],
+        vec![Equation::new(residual)],
+    )
+}
+
+/// Discretize and assert the error message contains `needle`.
+pub fn expect_discretization_error(
+    resolved: &ResolvedProblem,
+    needle: &str,
+) -> DiscretizationError {
+    let err = FvmDiscretization
+        .discretize(resolved)
+        .expect_err("discretization must fail");
+    let message = err.message().to_ascii_lowercase();
+    assert!(
+        message.contains(&needle.to_ascii_lowercase()),
+        "message: {}",
+        err.message()
+    );
+    assert!(format!("{err}").contains(err.message()));
+    err
+}
+
+/// Assert an iterative solver stopped at its iteration limit.
+pub fn assert_iteration_limit(
+    converged: bool,
+    iterations: usize,
+    history_len: usize,
+    expected_iterations: usize,
+) {
+    assert!(!converged);
+    assert_eq!(iterations, expected_iterations);
+    assert!(history_len > expected_iterations);
+}
+
+/// Assert two slices are component-wise close.
+pub fn assert_values_close(actual: &[f64], expected: &[f64], tolerance: f64) {
+    assert_eq!(actual.len(), expected.len());
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "index {index}: {actual} vs {expected}"
+        );
+    }
 }
 
 /// Standard Laplace residual expression: laplacian(U) - 0.0.
@@ -339,6 +403,12 @@ pub fn resolve_cube(model: PdeModel, case: CaseConfig, n: u32) -> ResolvedProble
 /// Standard Laplace problem resolved on an n x n x n cube.
 pub fn resolved_laplace(n: u32) -> ResolvedProblem {
     resolve_cube(laplace_model(), laplace_case(), n)
+}
+
+/// 2x2 matrix pattern with both off-diagonal slots but no diagonal slots.
+pub fn offdiag_only_matrix() -> BlockCsrMatrix {
+    let pattern = BlockCsrPattern::new(2, vec![0, 1, 2], vec![1, 0]).expect("offdiag pattern");
+    BlockCsrMatrix::with_values(pattern, vec![1.0, 1.0]).expect("matrix")
 }
 
 /// Identity Block-CSR matrix with n scalar rows.

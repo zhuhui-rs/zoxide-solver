@@ -1,9 +1,6 @@
 //! Stable human-readable dump for PDE models (Equation View style).
 
-use crate::{
-    BinaryOp, FieldId, FieldKind, OperatorId, ParamId, PdeExpr, PdeModel, ScalarType, UnaryOp,
-    VectorId,
-};
+use crate::{BinaryOp, FieldKind, OperatorId, PdeExpr, PdeModel, ScalarType, UnaryOp};
 
 impl PdeModel {
     /// Render a deterministic human-readable dump of the model.
@@ -33,7 +30,9 @@ impl PdeModel {
                 let components: Vec<String> = vector
                     .components
                     .iter()
-                    .map(|component| field_label(self, *component))
+                    .map(|component| {
+                        lookup_name(&self.fields, component.0, |f| (f.id.0, f.name.as_str()))
+                    })
                     .collect();
                 output.push_str(&format!(
                     "  #{} {} = ({})\n",
@@ -79,9 +78,11 @@ impl PdeModel {
 fn format_expr(model: &PdeModel, expr: &PdeExpr) -> String {
     match expr {
         PdeExpr::Const(value) => format!("{value:?}"),
-        PdeExpr::FieldRef(id) => field_label(model, *id),
-        PdeExpr::ParamRef(id) => param_label(model, *id),
-        PdeExpr::VectorRef(id) => vector_label(model, *id),
+        PdeExpr::FieldRef(id) => lookup_name(&model.fields, id.0, |f| (f.id.0, f.name.as_str())),
+        PdeExpr::ParamRef(id) => {
+            lookup_name(&model.parameters, id.0, |p| (p.id.0, p.name.as_str()))
+        }
+        PdeExpr::VectorRef(id) => lookup_name(&model.vectors, id.0, |v| (v.id.0, v.name.as_str())),
         PdeExpr::Unary(operator, operand) => {
             format!("{}{}", unary_symbol(*operator), format_expr(model, operand))
         }
@@ -101,34 +102,14 @@ fn format_expr(model: &PdeModel, expr: &PdeExpr) -> String {
     }
 }
 
-fn field_label(model: &PdeModel, id: FieldId) -> String {
-    let name = model
-        .fields
+fn lookup_name<'a, T>(items: &'a [T], id: u32, entry: impl Fn(&'a T) -> (u32, &'a str)) -> String {
+    let name = items
         .iter()
-        .find(|field| field.id == id)
-        .map(|field| field.name.as_str())
+        .map(entry)
+        .find(|(entry_id, _)| *entry_id == id)
+        .map(|(_, name)| name)
         .unwrap_or("<undeclared>");
-    format!("{name}#{}", id.0)
-}
-
-fn param_label(model: &PdeModel, id: ParamId) -> String {
-    let name = model
-        .parameters
-        .iter()
-        .find(|parameter| parameter.id == id)
-        .map(|parameter| parameter.name.as_str())
-        .unwrap_or("<undeclared>");
-    format!("{name}#{}", id.0)
-}
-
-fn vector_label(model: &PdeModel, id: VectorId) -> String {
-    let name = model
-        .vectors
-        .iter()
-        .find(|vector| vector.id == id)
-        .map(|vector| vector.name.as_str())
-        .unwrap_or("<undeclared>");
-    format!("{name}#{}", id.0)
+    format!("{name}#{id}")
 }
 
 fn unary_symbol(operator: UnaryOp) -> &'static str {

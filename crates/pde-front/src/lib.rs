@@ -31,6 +31,24 @@ struct RawModel {
     equation: Option<TokenStream>,
 }
 
+fn parse_optional_section<T: Parse>(
+    input: ParseStream<'_>,
+    key: &Ident,
+    slot: &mut Option<T>,
+    section: &str,
+) -> syn::Result<()> {
+    if slot.is_some() {
+        return Err(syn::Error::new(
+            key.span(),
+            format!("duplicate section `{section}`"),
+        ));
+    }
+    input.parse::<Token![=]>()?;
+    *slot = Some(input.parse()?);
+    input.parse::<Token![;]>()?;
+    Ok(())
+}
+
 impl Parse for RawModel {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut raw = Self {
@@ -45,21 +63,9 @@ impl Parse for RawModel {
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             match key.to_string().as_str() {
-                "name" => {
-                    if raw.name.is_some() {
-                        return Err(syn::Error::new(key.span(), "duplicate section `name`"));
-                    }
-                    input.parse::<Token![=]>()?;
-                    raw.name = Some(input.parse()?);
-                    input.parse::<Token![;]>()?;
-                }
+                "name" => parse_optional_section(input, &key, &mut raw.name, "name")?,
                 "dimension" => {
-                    if raw.dimension.is_some() {
-                        return Err(syn::Error::new(key.span(), "duplicate section `dimension`"));
-                    }
-                    input.parse::<Token![=]>()?;
-                    raw.dimension = Some(input.parse()?);
-                    input.parse::<Token![;]>()?;
+                    parse_optional_section(input, &key, &mut raw.dimension, "dimension")?
                 }
                 "fields" => {
                     if raw.fields.is_some() {
@@ -107,7 +113,7 @@ impl Parse for RawModel {
 fn parse_vectors_block(input: ParseStream<'_>) -> syn::Result<Vec<RawVector>> {
     let content;
     braced!(content in input);
-    let mut vectors: Vec<RawVector> = Vec::new();
+    let mut vectors = Vec::<RawVector>::new();
     while !content.is_empty() {
         let name: Ident = content.parse()?;
         content.parse::<Token![=]>()?;
@@ -198,6 +204,20 @@ fn parse_typed_ident_list(
     Ok(names)
 }
 
+macro_rules! typed_decls {
+    ($names:expr, $decl:ident, $id:ident, $field:ident, $value:expr) => {
+        $names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| $decl {
+                id: $id::new(index as u32),
+                name,
+                $field: $value,
+            })
+            .collect()
+    };
+}
+
 fn parse_fields(input: ParseStream<'_>) -> syn::Result<Vec<FieldDecl>> {
     let names = parse_typed_ident_list(
         input,
@@ -205,15 +225,13 @@ fn parse_fields(input: ParseStream<'_>) -> syn::Result<Vec<FieldDecl>> {
         |ty| format!("unsupported field type `{ty}`: only Scalar fields are supported"),
         |name| format!("duplicate field `{name}`"),
     )?;
-    Ok(names
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| FieldDecl {
-            id: FieldId::new(index as u32),
-            name,
-            kind: FieldKind::Scalar,
-        })
-        .collect())
+    Ok(typed_decls!(
+        names,
+        FieldDecl,
+        FieldId,
+        kind,
+        FieldKind::Scalar
+    ))
 }
 
 fn parse_parameters(input: ParseStream<'_>) -> syn::Result<Vec<ParameterDecl>> {
@@ -223,15 +241,13 @@ fn parse_parameters(input: ParseStream<'_>) -> syn::Result<Vec<ParameterDecl>> {
         |ty| format!("unsupported parameter type `{ty}`: only f64 parameters are supported"),
         |name| format!("duplicate parameter `{name}`"),
     )?;
-    Ok(names
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| ParameterDecl {
-            id: ParamId::new(index as u32),
-            name,
-            ty: ScalarType::F64,
-        })
-        .collect())
+    Ok(typed_decls!(
+        names,
+        ParameterDecl,
+        ParamId,
+        ty,
+        ScalarType::F64
+    ))
 }
 /// Name-resolution context for equation parsing.
 struct ParseContext<'a> {
@@ -269,42 +285,55 @@ fn parse_equation(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Re
     Ok(PdeExpr::Binary(BinaryOp::Sub, Box::new(lhs), Box::new(rhs)))
 }
 
-/// Additive precedence level: `term (('+' | '-') term)*`.
-fn parse_expr(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
-    let mut lhs = parse_term_expr(input, context)?;
-    loop {
-        if input.peek(Token![+]) {
-            input.parse::<Token![+]>()?;
-            let rhs = parse_term_expr(input, context)?;
-            lhs = PdeExpr::Binary(BinaryOp::Add, Box::new(lhs), Box::new(rhs));
-        } else if input.peek(Token![-]) {
-            input.parse::<Token![-]>()?;
-            let rhs = parse_term_expr(input, context)?;
-            lhs = PdeExpr::Binary(BinaryOp::Sub, Box::new(lhs), Box::new(rhs));
-        } else {
-            break;
-        }
+type ExprParser = fn(ParseStream<'_>, &ParseContext<'_>) -> syn::Result<PdeExpr>;
+type OperatorParser = fn(ParseStream<'_>) -> syn::Result<Option<BinaryOp>>;
+
+fn parse_binary_level(
+    input: ParseStream<'_>,
+    context: &ParseContext<'_>,
+    operand: ExprParser,
+    next_operator: OperatorParser,
+) -> syn::Result<PdeExpr> {
+    let mut lhs = operand(input, context)?;
+    while let Some(operator) = next_operator(input)? {
+        let rhs = operand(input, context)?;
+        lhs = PdeExpr::Binary(operator, Box::new(lhs), Box::new(rhs));
     }
     Ok(lhs)
 }
 
-/// Multiplicative precedence level: `factor (('*' | '/') factor)*`.
-fn parse_term_expr(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
-    let mut lhs = parse_factor(input, context)?;
-    loop {
-        if input.peek(Token![*]) {
-            input.parse::<Token![*]>()?;
-            let rhs = parse_factor(input, context)?;
-            lhs = PdeExpr::Binary(BinaryOp::Mul, Box::new(lhs), Box::new(rhs));
-        } else if input.peek(Token![/]) {
-            input.parse::<Token![/]>()?;
-            let rhs = parse_factor(input, context)?;
-            lhs = PdeExpr::Binary(BinaryOp::Div, Box::new(lhs), Box::new(rhs));
-        } else {
-            break;
-        }
+fn parse_additive_op(input: ParseStream<'_>) -> syn::Result<Option<BinaryOp>> {
+    if input.peek(Token![+]) {
+        input.parse::<Token![+]>()?;
+        Ok(Some(BinaryOp::Add))
+    } else if input.peek(Token![-]) {
+        input.parse::<Token![-]>()?;
+        Ok(Some(BinaryOp::Sub))
+    } else {
+        Ok(None)
     }
-    Ok(lhs)
+}
+
+fn parse_multiplicative_op(input: ParseStream<'_>) -> syn::Result<Option<BinaryOp>> {
+    let operator = if input.peek(Token![*]) {
+        input.parse::<Token![*]>()?;
+        BinaryOp::Mul
+    } else if input.peek(Token![/]) {
+        input.parse::<Token![/]>()?;
+        BinaryOp::Div
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(operator))
+}
+
+fn parse_expr(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
+    parse_binary_level(input, context, parse_term_expr, parse_additive_op)
+}
+
+fn parse_term_expr(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
+    let next = parse_multiplicative_op as OperatorParser;
+    parse_binary_level(input, context, parse_factor, next)
 }
 
 fn parse_factor(input: ParseStream<'_>, context: &ParseContext<'_>) -> syn::Result<PdeExpr> {
@@ -443,10 +472,12 @@ fn resolve_field<'a>(
 
 /// Parse a pde! model definition from a string.
 pub fn parse_pde_str(input: &str) -> Result<PdeModel, PdeError> {
-    let tokens: TokenStream = input.parse().map_err(|error: proc_macro2::LexError| {
-        PdeError::new(Span::call_site(), error.to_string())
-    })?;
-    parse_pde_tokens(tokens)
+    parse_pde_tokens(parse_source(input)?)
+}
+
+fn parse_source(input: &str) -> Result<TokenStream, PdeError> {
+    error_macros::parse_token_stream(input)
+        .map_err(|message| PdeError::new(Span::call_site(), message))
 }
 
 /// Parse a pde! model definition from a token stream.
@@ -501,61 +532,76 @@ fn model_to_tokens(model: &PdeModel) -> TokenStream {
     let equations = model.equations.iter().map(equation_to_tokens);
     quote! {
         ::pde_model::PdeModel {
-            name: ::std::string::String::from(#name),
-            dimension: #dimension,
-            fields: ::std::vec![#(#fields),*],
-            vectors: ::std::vec![#(#vectors),*],
-            parameters: ::std::vec![#(#parameters),*],
-            equations: ::std::vec![#(#equations),*],
+            name: ::std::string::String::from(#name), dimension: #dimension,
+            fields: ::std::vec![#(#fields),*], vectors: ::std::vec![#(#vectors),*],
+            parameters: ::std::vec![#(#parameters),*], equations: ::std::vec![#(#equations),*],
             schema_version: #schema_version,
         }
     }
 }
 
+fn decl_to_tokens(
+    type_name: &str,
+    id_type: &str,
+    id: u32,
+    name: &str,
+    body: TokenStream,
+) -> TokenStream {
+    let type_ident = Ident::new(type_name, Span::call_site());
+    let id_ident = Ident::new(id_type, Span::call_site());
+    quote! {
+        ::pde_model::#type_ident {
+            id: ::pde_model::#id_ident::new(#id),
+            name: ::std::string::String::from(#name),
+            #body
+        }
+    }
+}
+
+fn id_ref_to_tokens(variant: &str, id_type: &str, id: u32) -> TokenStream {
+    let variant = Ident::new(variant, Span::call_site());
+    let id_type = Ident::new(id_type, Span::call_site());
+    quote!(::pde_model::PdeExpr::#variant(::pde_model::#id_type::new(#id)))
+}
+
 fn vector_to_tokens(vector: &VectorDecl) -> TokenStream {
-    let id = vector.id.0;
-    let name = &vector.name;
     let components = vector.components.iter().map(|component| {
         let id = component.0;
         quote!(::pde_model::FieldId::new(#id))
     });
-    quote! {
-        ::pde_model::VectorDecl {
-            id: ::pde_model::VectorId::new(#id),
-            name: ::std::string::String::from(#name),
-            components: ::std::vec![#(#components),*],
-        }
-    }
+    decl_to_tokens(
+        "VectorDecl",
+        "VectorId",
+        vector.id.0,
+        &vector.name,
+        quote!(components: ::std::vec![#(#components),*],),
+    )
 }
 
 fn field_to_tokens(field: &FieldDecl) -> TokenStream {
-    let id = field.id.0;
-    let name = &field.name;
     let kind = match field.kind {
         FieldKind::Scalar => quote!(::pde_model::FieldKind::Scalar),
     };
-    quote! {
-        ::pde_model::FieldDecl {
-            id: ::pde_model::FieldId::new(#id),
-            name: ::std::string::String::from(#name),
-            kind: #kind,
-        }
-    }
+    decl_to_tokens(
+        "FieldDecl",
+        "FieldId",
+        field.id.0,
+        &field.name,
+        quote!(kind: #kind,),
+    )
 }
 
 fn parameter_to_tokens(parameter: &ParameterDecl) -> TokenStream {
-    let id = parameter.id.0;
-    let name = &parameter.name;
     let ty = match parameter.ty {
         ScalarType::F64 => quote!(::pde_model::ScalarType::F64),
     };
-    quote! {
-        ::pde_model::ParameterDecl {
-            id: ::pde_model::ParamId::new(#id),
-            name: ::std::string::String::from(#name),
-            ty: #ty,
-        }
-    }
+    decl_to_tokens(
+        "ParameterDecl",
+        "ParamId",
+        parameter.id.0,
+        &parameter.name,
+        quote!(ty: #ty,),
+    )
 }
 
 fn equation_to_tokens(equation: &Equation) -> TokenStream {
@@ -566,18 +612,9 @@ fn equation_to_tokens(equation: &Equation) -> TokenStream {
 fn expr_to_tokens(expr: &PdeExpr) -> TokenStream {
     match expr {
         PdeExpr::Const(value) => quote!(::pde_model::PdeExpr::Const(#value)),
-        PdeExpr::FieldRef(id) => {
-            let id = id.0;
-            quote!(::pde_model::PdeExpr::FieldRef(::pde_model::FieldId::new(#id)))
-        }
-        PdeExpr::ParamRef(id) => {
-            let id = id.0;
-            quote!(::pde_model::PdeExpr::ParamRef(::pde_model::ParamId::new(#id)))
-        }
-        PdeExpr::VectorRef(id) => {
-            let id = id.0;
-            quote!(::pde_model::PdeExpr::VectorRef(::pde_model::VectorId::new(#id)))
-        }
+        PdeExpr::FieldRef(id) => id_ref_to_tokens("FieldRef", "FieldId", id.0),
+        PdeExpr::ParamRef(id) => id_ref_to_tokens("ParamRef", "ParamId", id.0),
+        PdeExpr::VectorRef(id) => id_ref_to_tokens("VectorRef", "VectorId", id.0),
         PdeExpr::Unary(operator, operand) => {
             let operator = unary_to_tokens(*operator);
             let operand = expr_to_tokens(operand);
@@ -605,27 +642,19 @@ fn expr_to_tokens(expr: &PdeExpr) -> TokenStream {
     }
 }
 
-fn unary_to_tokens(operator: UnaryOp) -> TokenStream {
-    match operator {
-        UnaryOp::Neg => quote!(::pde_model::UnaryOp::Neg),
-    }
+macro_rules! enum_to_tokens {
+    ($fn_name:ident, $enum_ty:ident, $($variant:ident),+ $(,)?) => {
+        fn $fn_name(operator: $enum_ty) -> TokenStream {
+            match operator {
+                $( $enum_ty::$variant => quote!(::pde_model::$enum_ty::$variant), )+
+            }
+        }
+    };
 }
 
-fn binary_to_tokens(operator: BinaryOp) -> TokenStream {
-    match operator {
-        BinaryOp::Add => quote!(::pde_model::BinaryOp::Add),
-        BinaryOp::Sub => quote!(::pde_model::BinaryOp::Sub),
-        BinaryOp::Mul => quote!(::pde_model::BinaryOp::Mul),
-        BinaryOp::Div => quote!(::pde_model::BinaryOp::Div),
-    }
-}
-
-fn operator_to_tokens(operator: OperatorId) -> TokenStream {
-    match operator {
-        OperatorId::Laplacian => quote!(::pde_model::OperatorId::Laplacian),
-        OperatorId::Div => quote!(::pde_model::OperatorId::Div),
-    }
-}
+enum_to_tokens!(unary_to_tokens, UnaryOp, Neg);
+enum_to_tokens!(binary_to_tokens, BinaryOp, Add, Sub, Mul, Div);
+enum_to_tokens!(operator_to_tokens, OperatorId, Laplacian, Div);
 
 #[cfg(test)]
 mod tests {
@@ -634,22 +663,19 @@ mod tests {
 
     #[test]
     fn renders_every_expression_operator_and_parameter_decl() {
-        let expr = PdeExpr::Unary(
-            UnaryOp::Neg,
-            Box::new(PdeExpr::Binary(
-                BinaryOp::Add,
-                Box::new(PdeExpr::ParamRef(ParamId::new(0))),
-                Box::new(PdeExpr::Binary(
-                    BinaryOp::Mul,
-                    Box::new(PdeExpr::Const(2.0)),
-                    Box::new(PdeExpr::Binary(
-                        BinaryOp::Div,
-                        Box::new(PdeExpr::FieldRef(FieldId::new(0))),
-                        Box::new(PdeExpr::Const(3.0)),
-                    )),
-                )),
-            )),
-        );
+        let expr = test_support::neg_expr(test_support::binary_expr(
+            BinaryOp::Add,
+            PdeExpr::ParamRef(ParamId::new(0)),
+            test_support::binary_expr(
+                BinaryOp::Mul,
+                PdeExpr::Const(2.0),
+                test_support::binary_expr(
+                    BinaryOp::Div,
+                    PdeExpr::FieldRef(FieldId::new(0)),
+                    PdeExpr::Const(3.0),
+                ),
+            ),
+        ));
         let model = test_support::model_with_parts("render_all", expr);
 
         let rendered = model_to_tokens(&model).to_string();

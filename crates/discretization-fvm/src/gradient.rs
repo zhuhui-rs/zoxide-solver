@@ -1,7 +1,7 @@
 //! Weighted least-squares (WLS) cell gradient for FVM.
 
 use fvm_kernels::wls_gradient;
-use solver::mesh::{dot3, subtract3, ValidatedGeometry};
+use solver::mesh::{cross3, dot3, subtract3, ValidatedGeometry};
 
 error_macros::define_message_error! {
     /// Structured error returned by WLS gradient geometry construction or evaluation.
@@ -177,7 +177,6 @@ fn singular_error(cell: usize) -> GradientError {
     ))
 }
 
-
 fn unit_vector(d: [f64; 3]) -> Option<[f64; 3]> {
     let norm_sq = dot3(d, d);
     if norm_sq > 0.0 && norm_sq.is_finite() {
@@ -210,11 +209,7 @@ fn planar_basis(neighbors: &[NeighborEntry]) -> Option<([f64; 3], [f64; 3])> {
 
 fn planar_coefficients(neighbors: &[NeighborEntry]) -> Option<Vec<(usize, [f64; 3])>> {
     let (u, v) = planar_basis(neighbors)?;
-    let normal = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ];
+    let normal = cross3(u, v);
     for &(_, d, _) in neighbors {
         let d_sq = dot3(d, d);
         if d_sq > 0.0 && dot3(d, normal).abs() > 1e-6 * d_sq.sqrt() {

@@ -31,16 +31,9 @@ fn dirichlet_boundary_flux(
     }
 }
 
+#[rustfmt::skip]
 #[kernel]
-fn assemble_internal_faces(
-    owner: &FaceField<usize>,
-    neighbour: &FaceField<usize>,
-    conductance: &FaceField<f64>,
-    diag_slot: &CellField<usize>,
-    owner_offdiag_slot: &FaceField<usize>,
-    neighbour_offdiag_slot: &FaceField<usize>,
-    values: &mut Matrix<f64>,
-) {
+fn assemble_internal_faces(owner: &FaceField<usize>, neighbour: &FaceField<usize>, conductance: &FaceField<f64>, diag_slot: &CellField<usize>, owner_offdiag_slot: &FaceField<usize>, neighbour_offdiag_slot: &FaceField<usize>, values: &mut Matrix<f64>) {
     for f in internal_faces() {
         let o: usize = owner[f];
         let n: usize = neighbour[f];
@@ -52,15 +45,9 @@ fn assemble_internal_faces(
     }
 }
 
+#[rustfmt::skip]
 #[kernel]
-fn assemble_dirichlet_boundary(
-    owner: &FaceField<usize>,
-    conductance: &FaceField<f64>,
-    boundary_value: &FaceField<f64>,
-    diag_slot: &CellField<usize>,
-    values: &mut Matrix<f64>,
-    rhs: &mut CellField<f64>,
-) {
+fn assemble_dirichlet_boundary(owner: &FaceField<usize>, conductance: &FaceField<f64>, boundary_value: &FaceField<f64>, diag_slot: &CellField<usize>, values: &mut Matrix<f64>, rhs: &mut CellField<f64>) {
     for f in boundary_faces() {
         let o: usize = owner[f];
         let g: f64 = conductance[f];
@@ -134,15 +121,9 @@ macro_rules! convection_kernel {
 
 convection_kernel!(
     assemble_convection_internal_faces<S: Interp>,
-    (
-        owner: &FaceField<usize>,
-        neighbour: &FaceField<usize>,
-        phi: &FaceField<f64>,
-        diag_slot: &CellField<usize>,
-        owner_offdiag_slot: &FaceField<usize>,
-        neighbour_offdiag_slot: &FaceField<usize>,
-        values: &mut Matrix<f64>,
-    ),
+    (owner: &FaceField<usize>, neighbour: &FaceField<usize>, phi: &FaceField<f64>,
+     diag_slot: &CellField<usize>, owner_offdiag_slot: &FaceField<usize>,
+     neighbour_offdiag_slot: &FaceField<usize>, values: &mut Matrix<f64>),
     internal_faces,
     (f, owner, phi, o, p, fp, fn_),
     {
@@ -156,14 +137,8 @@ convection_kernel!(
 
 convection_kernel!(
     assemble_convection_boundary_faces<S: Interp>,
-    (
-        owner: &FaceField<usize>,
-        phi: &FaceField<f64>,
-        boundary_value: &FaceField<f64>,
-        diag_slot: &CellField<usize>,
-        values: &mut Matrix<f64>,
-        rhs: &mut CellField<f64>,
-    ),
+    (owner: &FaceField<usize>, phi: &FaceField<f64>, boundary_value: &FaceField<f64>,
+     diag_slot: &CellField<usize>, values: &mut Matrix<f64>, rhs: &mut CellField<f64>),
     boundary_faces,
     (f, owner, phi, o, p, fp, fn_),
     {
@@ -174,12 +149,8 @@ convection_kernel!(
 
 convection_kernel!(
     assemble_convection_neumann_boundary_faces<S: Interp>,
-    (
-        owner: &FaceField<usize>,
-        phi: &FaceField<f64>,
-        diag_slot: &CellField<usize>,
-        values: &mut Matrix<f64>,
-    ),
+    (owner: &FaceField<usize>, phi: &FaceField<f64>, diag_slot: &CellField<usize>,
+     values: &mut Matrix<f64>),
     boundary_faces,
     (f, owner, phi, o, p, fp, fn_),
     {

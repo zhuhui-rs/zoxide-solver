@@ -1,4 +1,4 @@
-use discretization_fvm::{DiscretizationError, FvmDiscretization};
+use discretization_fvm::FvmDiscretization;
 use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, PdeModel, VectorId};
 use solver::binding::{resolve_problem, ResolvedProblem};
 
@@ -71,13 +71,6 @@ fn resolved_advection(cells: [u32; 3], with_flow: bool) -> ResolvedProblem {
     .expect("binding must succeed")
 }
 
-fn expect_error(resolved: &ResolvedProblem, needle: &str) -> DiscretizationError {
-    let err = FvmDiscretization
-        .discretize(resolved)
-        .expect_err("discretization must fail");
-    test_support::assert_error_contains!(err, needle)
-}
-
 #[test]
 fn assembles_advection_diffusion_system_for_two_cell_box() {
     let resolved = resolved_advection([2, 1, 1], true);
@@ -136,7 +129,7 @@ fn assembles_advection_diffusion_system_for_two_cell_box() {
 #[test]
 fn convection_requires_flow_velocity() {
     let resolved = resolved_advection([2, 1, 1], false);
-    expect_error(&resolved, "flow");
+    test_support::expect_discretization_error(&resolved, "flow");
 }
 
 #[test]
@@ -149,13 +142,13 @@ fn convection_rejects_undeclared_vector_reference() {
         test_support::box_geometry([2, 1, 1]),
     )
     .expect("binding must succeed");
-    expect_error(&resolved, "vector");
+    test_support::expect_discretization_error(&resolved, "vector");
 }
 
 #[test]
 fn convection_and_diffusion_must_share_field() {
     let resolved = resolved_with_residual(advection_residual(laplacian_of(FieldId::new(1))));
-    expect_error(&resolved, "same field");
+    test_support::expect_discretization_error(&resolved, "same field");
 }
 
 #[test]
@@ -222,7 +215,7 @@ fn rejects_div_with_wrong_arity() {
         div,
         laplacian_of(FieldId::new(0)),
     ));
-    expect_error(&resolved, "div expects");
+    test_support::expect_discretization_error(&resolved, "div expects");
 }
 
 #[test]
@@ -233,7 +226,10 @@ fn rejects_non_constant_diffusion_coefficient() {
         Box::new(laplacian_of(FieldId::new(0))),
     );
     let resolved = resolved_with_residual(advection_residual(term));
-    expect_error(&resolved, "diffusion coefficient must be a constant");
+    test_support::expect_discretization_error(
+        &resolved,
+        "diffusion coefficient must be a constant",
+    );
 }
 
 #[test]
@@ -245,7 +241,10 @@ fn rejects_non_finite_or_overflowing_diffusion_coefficients() {
             Box::new(laplacian_of(FieldId::new(0))),
         );
         let resolved = resolved_with_residual(advection_residual(term));
-        expect_error(&resolved, "diffusion coefficient must be finite");
+        test_support::expect_discretization_error(
+            &resolved,
+            "diffusion coefficient must be finite",
+        );
     }
 
     let nested_overflow = PdeExpr::Binary(
@@ -258,5 +257,5 @@ fn rejects_non_finite_or_overflowing_diffusion_coefficients() {
         )),
     );
     let resolved = resolved_with_residual(advection_residual(nested_overflow));
-    expect_error(&resolved, "diffusion coefficient must be finite");
+    test_support::expect_discretization_error(&resolved, "diffusion coefficient must be finite");
 }

@@ -12,51 +12,22 @@ fn reject(input: &str) -> String {
 }
 
 #[test]
-fn local_shadowing_scalar_parameter_can_use_compound_assignment() {
-    let item = expand(
-        r#"
-fn k(alpha: f64, x: &CellField<f64>, out: &mut CellField<f64>) {
-    for c in cells() {
-        let mut alpha: f64 = x[c];
-        alpha += 1.0;
-        out[c] = alpha;
+fn local_shadowing_of_scalar_and_reduction_parameters() {
+    for (param, local) in [
+        ("alpha: f64", "alpha"),
+        ("sum: &mut Reduce<f64, Sum>", "sum"),
+    ] {
+        let source = format!(
+            "fn k({param}, x: &CellField<f64>, out: &mut CellField<f64>) {{ for c in cells() {{ let mut {local}: f64 = x[c]; {local} += 1.0; out[c] = {local}; }} }}"
+        );
+        let item = expand(&source);
+        let expected = syn::parse_str::<syn::Block>(&format!(
+            "{{ for c in cells {{ let mut {local}: f64 = x[c]; {local} += 1.0; out[c] = {local}; }} }}"
+        ))
+        .expect("expected block");
+        let block = &item.block;
+        assert_eq!(quote!(#block).to_string(), quote!(#expected).to_string());
     }
-}
-"#,
-    );
-    let expected: syn::Block = syn::parse_quote!({
-        for c in cells {
-            let mut alpha: f64 = x[c];
-            alpha += 1.0;
-            out[c] = alpha;
-        }
-    });
-    let block = &item.block;
-    assert_eq!(quote!(#block).to_string(), quote!(#expected).to_string());
-}
-
-#[test]
-fn local_shadowing_reduction_parameter_is_not_emitted_as_reduction_target() {
-    let item = expand(
-        r#"
-fn k(sum: &mut Reduce<f64, Sum>, x: &CellField<f64>, out: &mut CellField<f64>) {
-    for c in cells() {
-        let mut sum: f64 = x[c];
-        sum += 1.0;
-        out[c] = sum;
-    }
-}
-"#,
-    );
-    let expected: syn::Block = syn::parse_quote!({
-        for c in cells {
-            let mut sum: f64 = x[c];
-            sum += 1.0;
-            out[c] = sum;
-        }
-    });
-    let block = &item.block;
-    assert_eq!(quote!(#block).to_string(), quote!(#expected).to_string());
 }
 
 #[test]

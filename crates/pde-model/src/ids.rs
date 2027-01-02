@@ -1,31 +1,28 @@
 //! Strongly typed IDs used inside the PDE schema.
 
-/// Identifier of a declared field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FieldId(pub u32);
+macro_rules! define_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(pub u32);
 
-impl FieldId {
-    pub const fn new(index: u32) -> Self {
-        Self(index)
-    }
+        impl $name {
+            pub const fn new(index: u32) -> Self {
+                Self(index)
+            }
+        }
+    };
 }
 
-/// Identifier of a declared parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ParamId(pub u32);
-
-impl ParamId {
-    pub const fn new(index: u32) -> Self {
-        Self(index)
-    }
-}
-
-/// Identifier of a declared vector group (a named tuple of scalar fields).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VectorId(pub u32);
-
-impl VectorId {
-    pub const fn new(index: u32) -> Self {
-        Self(index)
-    }
-}
+define_id!(
+    /// Identifier of a declared field.
+    FieldId
+);
+define_id!(
+    /// Identifier of a declared parameter.
+    ParamId
+);
+define_id!(
+    /// Identifier of a declared vector group (a named tuple of scalar fields).
+    VectorId
+);
