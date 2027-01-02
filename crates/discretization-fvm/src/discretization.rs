@@ -44,18 +44,17 @@ error_macros::define_message_error! {
     /// Structured discretization error.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct DiscretizationError;
-    fn new;
+    pub(crate) fn new;
 }
 
 /// Common discretization contract for real implementations and test doubles.
 pub trait Discretization {
+    /// Discretization output for this physics package (Q13 D1).
+    type Output;
     /// Discretization capabilities.
     fn capabilities(&self) -> DiscretizationCapabilities;
-    /// Discretize a resolved problem into a steady linear system.
-    fn discretize(
-        &self,
-        resolved: &ResolvedProblem,
-    ) -> Result<DiscreteProblem, DiscretizationError>;
+    /// Discretize a resolved problem into this package's discrete problem.
+    fn discretize(&self, resolved: &ResolvedProblem) -> Result<Self::Output, DiscretizationError>;
 }
 
 /// Finite-volume discretization for scalar steady Laplace problems.
@@ -63,6 +62,8 @@ pub trait Discretization {
 pub struct FvmDiscretization;
 
 impl Discretization for FvmDiscretization {
+    type Output = DiscreteProblem;
+
     fn capabilities(&self) -> DiscretizationCapabilities {
         FvmDiscretization::capabilities(self)
     }

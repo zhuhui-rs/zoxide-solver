@@ -1,0 +1,1047 @@
+//! Steady incompressible SIMPLE core for orthogonal FVM grids (S10).
+//!
+//! This module owns the NS discrete operators (shared momentum matrix,
+//! Rhie-Chow face fluxes, pressure-correction operator) and the segregated
+//! SIMPLE outer loop. CaseConfig v2 / NS physics-package mapping lands in S11;
+//! here the inputs are explicit per-patch primitive conditions.
+
+use std::collections::BTreeMap;
+
+use fvm_kernels::{
+    assemble_convection_internal_faces__first_order_upwind, assemble_internal_faces,
+    assemble_momentum_dirichlet_boundary__first_order_upwind, correct_cell_velocity,
+    correct_mass_flux_internal_faces, relax_momentum, rhie_chow_flux_internal_faces,
+};
+use linalg::{norm, BlockCsrMatrix, BlockCsrPattern};
+use solver::binding::ResolvedProblem;
+use solver::case_config::{BoundaryKind, SolverConfig};
+use solver::mesh::{subtract3, ValidatedGeometry};
+use solver::steady::SteadyLinearSolve;
+
+use crate::discretization::{Discretization, DiscretizationCapabilities, DiscretizationError};
+use crate::gradient::{CellGradient, WlsGradientGeometry};
+
+error_macros::define_message_error! {
+    /// Structured error returned by the SIMPLE core.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SimpleError;
+    fn new;
+}
+
+/// Boundary condition for one scalar field/component on a mesh patch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldBoundary {
+    pub kind: BoundaryKind,
+    pub value: f64,
+}
+
+impl FieldBoundary {
+    /// Dirichlet boundary with the given value.
+    pub fn dirichlet(value: f64) -> Self {
+        Self {
+            kind: BoundaryKind::Dirichlet,
+            value,
+        }
+    }
+
+    /// Neumann boundary with the given value.
+    pub fn neumann(value: f64) -> Self {
+        Self {
+            kind: BoundaryKind::Neumann,
+            value,
+        }
+    }
+}
+
+/// Primitive boundary specification for one mesh patch in the S10 SIMPLE core.
+///
+/// S11 maps composite physical kinds (wall/velocity-inlet/pressure-outlet) onto
+/// these per-component primitive conditions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlowPatchBoundary {
+    pub velocity: [FieldBoundary; 3],
+    pub pressure: FieldBoundary,
+}
+
+impl FlowPatchBoundary {
+    /// All three velocity components share one Dirichlet value (for example a
+    /// no-slip wall or a uniform velocity patch).
+    pub fn velocity_dirichlet(velocity: [f64; 3]) -> Self {
+        Self {
+            velocity: [
+                FieldBoundary::dirichlet(velocity[0]),
+                FieldBoundary::dirichlet(velocity[1]),
+                FieldBoundary::dirichlet(velocity[2]),
+            ],
+            pressure: FieldBoundary::neumann(0.0),
+        }
+    }
+}
+
+/// Explicit pressure reference cell and value for closed domains (Q7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PressureReference {
+    pub cell: usize,
+    pub value: f64,
+}
+
+/// Settings for the SIMPLE core (S10).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimpleSettings {
+    pub density: f64,
+    pub viscosity: f64,
+    pub velocity_relaxation: f64,
+    pub pressure_relaxation: f64,
+    pub momentum_tolerance: f64,
+    pub continuity_tolerance: f64,
+    pub continuity_absolute_tolerance: f64,
+    pub max_iterations: usize,
+    pub pressure_reference: Option<PressureReference>,
+    pub momentum_solver: SolverConfig,
+    pub pressure_solver: SolverConfig,
+}
+
+/// Cell-centered SIMPLE state: three velocity components (SoA) and pressure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowFields {
+    pub velocity: [Vec<f64>; 3],
+    pub pressure: Vec<f64>,
+}
+
+impl FlowFields {
+    /// Zero-initialized fields for `n_cells` cells.
+    pub fn zeros(n_cells: usize) -> Self {
+        Self {
+            velocity: [vec![0.0; n_cells], vec![0.0; n_cells], vec![0.0; n_cells]],
+            pressure: vec![0.0; n_cells],
+        }
+    }
+}
+
+/// Precomputed shared momentum matrix and RHS arrays.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MomentumSystem {
+    pub matrix: BlockCsrMatrix,
+    pub rhs_x: Vec<f64>,
+    pub rhs_y: Vec<f64>,
+    pub rhs_z: Vec<f64>,
+    /// Relaxed momentum diagonal coefficient per cell (used for pressure-velocity coupling).
+    pub diagonal: Vec<f64>,
+}
+
+/// Rhie-Chow face-flux result for internal faces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RhieChowFlux {
+    /// Mass flux for each internal face (positive owner -> neighbour).
+    pub internal_flux: Vec<f64>,
+    /// Interpolated momentum inverse diagonal `D_f`.
+    pub face_d: Vec<f64>,
+    /// Pressure-correction face coefficient `rho * D_f * A_f / d_f`.
+    pub face_g: Vec<f64>,
+}
+
+/// Pressure-correction system with the reference cell pinned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PressureCorrectionSystem {
+    pub matrix: BlockCsrMatrix,
+    pub rhs: Vec<f64>,
+    /// Cell net outflow (positive = mass leaving the cell) before correction.
+    pub continuity: Vec<f64>,
+    pub face_g: Vec<f64>,
+}
+
+/// Result of a SIMPLE solve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimpleSolution {
+    pub fields: FlowFields,
+    pub iterations: usize,
+    pub momentum_residual_history: Vec<f64>,
+    pub continuity_residual_history: Vec<f64>,
+    pub converged: bool,
+}
+
+/// FVM discrete operators for the steady incompressible SIMPLE core.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NsDiscreteProblem {
+    pub n_cells: usize,
+    pub n_internal_faces: usize,
+    pub settings: SimpleSettings,
+    pressure_reference_cell: usize,
+    pressure_reference_value: f64,
+    wls: WlsGradientGeometry,
+    momentum_pattern: BlockCsrPattern,
+    pressure_pattern: BlockCsrPattern,
+    diag_slot: Vec<usize>,
+    owner_offdiag_slot: Vec<usize>,
+    neighbour_offdiag_slot: Vec<usize>,
+    cell_volumes: Vec<f64>,
+    internal_owner: Vec<usize>,
+    internal_neighbour: Vec<usize>,
+    internal_area: Vec<f64>,
+    internal_area_x: Vec<f64>,
+    internal_area_y: Vec<f64>,
+    internal_area_z: Vec<f64>,
+    internal_distance: Vec<f64>,
+    internal_face_weight: Vec<f64>,
+    internal_diffusion: Vec<f64>,
+    boundary_owner: Vec<usize>,
+    boundary_diffusion: Vec<f64>,
+    boundary_velocity_x: Vec<f64>,
+    boundary_velocity_y: Vec<f64>,
+    boundary_velocity_z: Vec<f64>,
+    boundary_mass_flux: Vec<f64>,
+}
+
+impl NsDiscreteProblem {
+    /// Validate geometry, boundary data and settings; precompute static FVM operators.
+    pub fn build(
+        geometry: &ValidatedGeometry,
+        boundaries: &BTreeMap<String, FlowPatchBoundary>,
+        settings: SimpleSettings,
+    ) -> Result<Self, SimpleError> {
+        let topology = &geometry.topology;
+        let mesh = &topology.mesh;
+        let n_cells = topology.n_cells;
+        let n_internal = topology.n_internal_faces;
+
+        let pressure_reference = validate_settings(&settings, n_cells)?;
+        validate_patch_names(mesh, boundaries)?;
+        for (patch_name, boundary) in boundaries {
+            validate_patch_boundary(patch_name, boundary)?;
+        }
+
+        let wls = WlsGradientGeometry::build(geometry)
+            .map_err(|error| SimpleError::new(error.message()))?;
+
+        let edges: Vec<(usize, usize)> = (0..n_internal)
+            .map(|face| (mesh.owner[face] as usize, mesh.neighbour[face] as usize))
+            .collect();
+        let momentum_pattern = BlockCsrPattern::from_symmetric_edges(n_cells, &edges)
+            .map_err(|error| SimpleError::new(error.message()))?;
+        let pressure_pattern = momentum_pattern.clone();
+        let diag_slot: Vec<usize> = (0..n_cells)
+            .map(|cell| {
+                momentum_pattern
+                    .slot(cell, cell)
+                    .expect("symmetric pattern always contains diagonal entries")
+            })
+            .collect();
+
+        let mut internal_owner = Vec::with_capacity(n_internal);
+        let mut internal_neighbour = Vec::with_capacity(n_internal);
+        let mut internal_area = Vec::with_capacity(n_internal);
+        let mut internal_area_x = Vec::with_capacity(n_internal);
+        let mut internal_area_y = Vec::with_capacity(n_internal);
+        let mut internal_area_z = Vec::with_capacity(n_internal);
+        let mut internal_distance = Vec::with_capacity(n_internal);
+        let mut internal_diffusion = Vec::with_capacity(n_internal);
+        let mut owner_offdiag_slot = Vec::with_capacity(n_internal);
+        let mut neighbour_offdiag_slot = Vec::with_capacity(n_internal);
+
+        for face in 0..n_internal {
+            let owner = mesh.owner[face] as usize;
+            let neighbour = mesh.neighbour[face] as usize;
+            let area_vector = geometry.face_area_vectors[face];
+            let area = vector_length(area_vector);
+            let distance = vector_length(subtract3(
+                geometry.cell_centers[neighbour],
+                geometry.cell_centers[owner],
+            ));
+            internal_owner.push(owner);
+            internal_neighbour.push(neighbour);
+            internal_area.push(area);
+            internal_area_x.push(area_vector[0]);
+            internal_area_y.push(area_vector[1]);
+            internal_area_z.push(area_vector[2]);
+            internal_distance.push(distance);
+            internal_diffusion.push(settings.viscosity * area / distance);
+            owner_offdiag_slot.push(
+                momentum_pattern
+                    .slot(owner, neighbour)
+                    .expect("symmetric pattern contains owner-neighbour slot"),
+            );
+            neighbour_offdiag_slot.push(
+                momentum_pattern
+                    .slot(neighbour, owner)
+                    .expect("symmetric pattern contains neighbour-owner slot"),
+            );
+        }
+        let internal_face_weight = vec![0.5; n_internal];
+
+        let mut boundary_owner = Vec::new();
+        let mut boundary_diffusion = Vec::new();
+        let mut boundary_velocity_x = Vec::new();
+        let mut boundary_velocity_y = Vec::new();
+        let mut boundary_velocity_z = Vec::new();
+        let mut boundary_mass_flux = Vec::new();
+
+        for patch in &mesh.boundaries {
+            let boundary = boundaries
+                .get(&patch.name)
+                .expect("validated boundary map covers every patch");
+            let start = patch.start_face as usize;
+            let end = start + patch.n_faces as usize;
+            let vx = boundary.velocity[0].value;
+            let vy = boundary.velocity[1].value;
+            let vz = boundary.velocity[2].value;
+            for face in start..end {
+                let owner = mesh.owner[face] as usize;
+                let area_vector = geometry.face_area_vectors[face];
+                let area = vector_length(area_vector);
+                let distance = vector_length(subtract3(
+                    geometry.face_centers[face],
+                    geometry.cell_centers[owner],
+                ));
+                boundary_owner.push(owner);
+                boundary_diffusion.push(settings.viscosity * area / distance);
+                boundary_velocity_x.push(vx);
+                boundary_velocity_y.push(vy);
+                boundary_velocity_z.push(vz);
+                boundary_mass_flux.push(
+                    settings.density
+                        * (vx * area_vector[0] + vy * area_vector[1] + vz * area_vector[2]),
+                );
+            }
+        }
+
+        Ok(Self {
+            n_cells,
+            n_internal_faces: n_internal,
+            settings,
+            pressure_reference_cell: pressure_reference.cell,
+            pressure_reference_value: pressure_reference.value,
+            wls,
+            momentum_pattern,
+            pressure_pattern,
+            diag_slot,
+            owner_offdiag_slot,
+            neighbour_offdiag_slot,
+            cell_volumes: geometry.cell_volumes.clone(),
+            internal_owner,
+            internal_neighbour,
+            internal_area,
+            internal_area_x,
+            internal_area_y,
+            internal_area_z,
+            internal_distance,
+            internal_face_weight,
+            internal_diffusion,
+            boundary_owner,
+            boundary_diffusion,
+            boundary_velocity_x,
+            boundary_velocity_y,
+            boundary_velocity_z,
+            boundary_mass_flux,
+        })
+    }
+
+    /// Compute the WLS cell gradient of a cell-centered field.
+    pub fn compute_gradient(&self, field: &[f64]) -> Result<CellGradient, SimpleError> {
+        self.wls
+            .compute_gradient(field)
+            .map_err(|error| SimpleError::new(error.message()))
+    }
+
+    /// Assemble the shared momentum matrix and three RHS arrays for one outer iteration.
+    pub fn assemble_momentum(
+        &self,
+        fields: &FlowFields,
+        mass_flux: &[f64],
+    ) -> Result<MomentumSystem, SimpleError> {
+        validate_fields(fields, self.n_cells)?;
+        let gradient = self.compute_gradient(&fields.pressure)?;
+        self.assemble_momentum_with_gradient(fields, mass_flux, &gradient)
+    }
+
+    fn assemble_momentum_with_gradient(
+        &self,
+        fields: &FlowFields,
+        mass_flux: &[f64],
+        gradient: &CellGradient,
+    ) -> Result<MomentumSystem, SimpleError> {
+        if mass_flux.len() != self.n_internal_faces {
+            return Err(SimpleError::new(format!(
+                "internal mass flux length {} does not match n_internal_faces {}",
+                mass_flux.len(),
+                self.n_internal_faces
+            )));
+        }
+        let n_cells = self.n_cells;
+        let mut values = vec![0.0; self.momentum_pattern.nnz()];
+        let mut rhs_x = vec![0.0; n_cells];
+        let mut rhs_y = vec![0.0; n_cells];
+        let mut rhs_z = vec![0.0; n_cells];
+
+        assemble_internal_faces(
+            0..self.n_internal_faces,
+            &self.internal_owner,
+            &self.internal_neighbour,
+            &self.internal_diffusion,
+            &self.diag_slot,
+            &self.owner_offdiag_slot,
+            &self.neighbour_offdiag_slot,
+            &mut values,
+        );
+        assemble_convection_internal_faces__first_order_upwind(
+            0..self.n_internal_faces,
+            &self.internal_owner,
+            &self.internal_neighbour,
+            mass_flux,
+            &self.diag_slot,
+            &self.owner_offdiag_slot,
+            &self.neighbour_offdiag_slot,
+            &mut values,
+        );
+        let n_boundary = self.boundary_owner.len();
+        assemble_momentum_dirichlet_boundary__first_order_upwind(
+            0..n_boundary,
+            &self.boundary_owner,
+            &self.boundary_diffusion,
+            &self.boundary_mass_flux,
+            &self.boundary_velocity_x,
+            &self.boundary_velocity_y,
+            &self.boundary_velocity_z,
+            &self.diag_slot,
+            &mut values,
+            &mut rhs_x,
+            &mut rhs_y,
+            &mut rhs_z,
+        );
+        relax_momentum(
+            0..n_cells,
+            &self.diag_slot,
+            &self.cell_volumes,
+            &gradient.x,
+            &gradient.y,
+            &gradient.z,
+            &fields.velocity[0],
+            &fields.velocity[1],
+            &fields.velocity[2],
+            self.settings.velocity_relaxation,
+            &mut values,
+            &mut rhs_x,
+            &mut rhs_y,
+            &mut rhs_z,
+        );
+
+        let diagonal: Vec<f64> = self.diag_slot.iter().map(|&slot| values[slot]).collect();
+        let matrix = BlockCsrMatrix::with_values(self.momentum_pattern.clone(), values)
+            .map_err(|error| SimpleError::new(error.message()))?;
+        Ok(MomentumSystem {
+            matrix,
+            rhs_x,
+            rhs_y,
+            rhs_z,
+            diagonal,
+        })
+    }
+
+    /// Compute Rhie-Chow internal-face mass fluxes from current fields and momentum `D_P`.
+    pub fn compute_rhie_chow_flux(
+        &self,
+        fields: &FlowFields,
+        gradient: &CellGradient,
+        d_momentum: &[f64],
+    ) -> Result<RhieChowFlux, SimpleError> {
+        validate_fields(fields, self.n_cells)?;
+        if gradient.x.len() != self.n_cells
+            || gradient.y.len() != self.n_cells
+            || gradient.z.len() != self.n_cells
+        {
+            return Err(SimpleError::new(
+                "pressure gradient length does not match n_cells",
+            ));
+        }
+        if d_momentum.len() != self.n_cells {
+            return Err(SimpleError::new(format!(
+                "d_momentum length {} does not match n_cells {}",
+                d_momentum.len(),
+                self.n_cells
+            )));
+        }
+        let n_internal = self.n_internal_faces;
+        let mut face_d = vec![0.0; n_internal];
+        let mut face_g = vec![0.0; n_internal];
+        for face in 0..n_internal {
+            let owner = self.internal_owner[face];
+            let neighbour = self.internal_neighbour[face];
+            let weight = self.internal_face_weight[face];
+            let d_face = weight * d_momentum[owner] + (1.0 - weight) * d_momentum[neighbour];
+            face_d[face] = d_face;
+            face_g[face] = self.settings.density * d_face * self.internal_area[face]
+                / self.internal_distance[face];
+        }
+        let mut internal_flux = vec![0.0; n_internal];
+        rhie_chow_flux_internal_faces(
+            0..n_internal,
+            &self.internal_owner,
+            &self.internal_neighbour,
+            &self.internal_face_weight,
+            &self.internal_area_x,
+            &self.internal_area_y,
+            &self.internal_area_z,
+            &face_d,
+            &face_g,
+            self.settings.density,
+            &fields.pressure,
+            &gradient.x,
+            &gradient.y,
+            &gradient.z,
+            &fields.velocity[0],
+            &fields.velocity[1],
+            &fields.velocity[2],
+            &mut internal_flux,
+        );
+        Ok(RhieChowFlux {
+            internal_flux,
+            face_d,
+            face_g,
+        })
+    }
+
+    /// Assemble the pinned-SPD pressure-correction system for one outer iteration.
+    pub fn assemble_pressure_correction(
+        &self,
+        face_g: &[f64],
+        internal_flux: &[f64],
+    ) -> Result<PressureCorrectionSystem, SimpleError> {
+        if face_g.len() != self.n_internal_faces {
+            return Err(SimpleError::new(format!(
+                "face_g length {} does not match n_internal_faces {}",
+                face_g.len(),
+                self.n_internal_faces
+            )));
+        }
+        if internal_flux.len() != self.n_internal_faces {
+            return Err(SimpleError::new(format!(
+                "internal flux length {} does not match n_internal_faces {}",
+                internal_flux.len(),
+                self.n_internal_faces
+            )));
+        }
+        let n_cells = self.n_cells;
+        let mut values = vec![0.0; self.pressure_pattern.nnz()];
+        assemble_internal_faces(
+            0..self.n_internal_faces,
+            &self.internal_owner,
+            &self.internal_neighbour,
+            face_g,
+            &self.diag_slot,
+            &self.owner_offdiag_slot,
+            &self.neighbour_offdiag_slot,
+            &mut values,
+        );
+
+        let mut continuity = vec![0.0; n_cells];
+        for ((&owner, &neighbour), &flux) in self
+            .internal_owner
+            .iter()
+            .zip(self.internal_neighbour.iter())
+            .zip(internal_flux.iter())
+        {
+            continuity[owner] += flux;
+            continuity[neighbour] -= flux;
+        }
+        for (index, &owner) in self.boundary_owner.iter().enumerate() {
+            continuity[owner] += self.boundary_mass_flux[index];
+        }
+        let mut rhs: Vec<f64> = continuity.iter().map(|value| -value).collect();
+
+        // Pin p' = 0 at the reference cell (symmetric row/column elimination).
+        let reference = self.pressure_reference_cell;
+        let row_offsets = self.pressure_pattern.row_offsets();
+        let col_indices = self.pressure_pattern.col_indices();
+        let mut diagonal_slot = None;
+        for slot in row_offsets[reference]..row_offsets[reference + 1] {
+            if col_indices[slot] == reference {
+                diagonal_slot = Some(slot);
+            } else {
+                values[slot] = 0.0;
+            }
+        }
+        for row in 0..n_cells {
+            if row == reference {
+                continue;
+            }
+            for slot in row_offsets[row]..row_offsets[row + 1] {
+                if col_indices[slot] == reference {
+                    values[slot] = 0.0;
+                }
+            }
+        }
+        values[diagonal_slot.expect("pattern contains reference diagonal")] = 1.0;
+        rhs[reference] = 0.0;
+
+        let matrix = BlockCsrMatrix::with_values(self.pressure_pattern.clone(), values)
+            .map_err(|error| SimpleError::new(error.message()))?;
+        Ok(PressureCorrectionSystem {
+            matrix,
+            rhs,
+            continuity,
+            face_g: face_g.to_vec(),
+        })
+    }
+}
+
+/// Finite-volume discretization producing the S10 orthogonal NS problem.
+///
+/// CaseConfig v2 and the NS physics package land in S11; until then the
+/// per-patch primitive boundaries and SIMPLE settings are supplied explicitly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NsDiscretization {
+    pub boundaries: BTreeMap<String, FlowPatchBoundary>,
+    pub settings: SimpleSettings,
+}
+
+impl Discretization for NsDiscretization {
+    type Output = NsDiscreteProblem;
+
+    fn capabilities(&self) -> DiscretizationCapabilities {
+        DiscretizationCapabilities {
+            scalar: false,
+            laplacian: true,
+            convection: true,
+            dirichlet: true,
+            neumann: true,
+            steady: true,
+        }
+    }
+
+    fn discretize(
+        &self,
+        resolved: &ResolvedProblem,
+    ) -> Result<NsDiscreteProblem, DiscretizationError> {
+        NsDiscreteProblem::build(&resolved.geometry, &self.boundaries, self.settings.clone())
+            .map_err(|error| DiscretizationError::new(error.message()))
+    }
+}
+
+/// Reusable scratch buffers owned by a SIMPLE flow view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimpleWorkspace {
+    /// Internal-face mass flux carried between outer iterations.
+    pub internal_flux: Vec<f64>,
+}
+
+impl SimpleWorkspace {
+    /// Allocate a workspace for a problem with `n_internal_faces` internal faces.
+    pub fn new(n_internal_faces: usize) -> Self {
+        Self {
+            internal_flux: vec![0.0; n_internal_faces],
+        }
+    }
+}
+
+/// Disjoint borrows exposed by a SIMPLE flow view (Q9 C2).
+pub struct SimpleViewParts<'a> {
+    /// Read-only geometry, settings and discretization operators.
+    pub problem: &'a NsDiscreteProblem,
+    /// Read/write flow fields.
+    pub fields: &'a mut FlowFields,
+    /// Mutable scratch workspace.
+    pub workspace: &'a mut SimpleWorkspace,
+}
+
+/// Wide view required by the segregated SIMPLE strategy (Q9 C2).
+///
+/// Implementors expose read-only geometry/configuration through the problem,
+/// mutable fields and a mutable workspace. The runner can adapt a
+/// `SolverContext` to this view once CaseConfig v2 binds NS field ids (S11).
+pub trait SimpleView {
+    /// Split the view into disjoint borrows for one solve.
+    fn split(&mut self) -> SimpleViewParts<'_>;
+}
+
+/// Standalone SIMPLE state implementing [`SimpleView`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimpleState<'a> {
+    pub problem: &'a NsDiscreteProblem,
+    pub fields: FlowFields,
+    pub workspace: SimpleWorkspace,
+}
+
+impl SimpleView for SimpleState<'_> {
+    fn split(&mut self) -> SimpleViewParts<'_> {
+        SimpleViewParts {
+            problem: self.problem,
+            fields: &mut self.fields,
+            workspace: &mut self.workspace,
+        }
+    }
+}
+
+/// SIMPLE outer-loop strategy.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SimpleSolve;
+
+impl SimpleSolve {
+    /// Run the segregated SIMPLE outer loop starting from `initial`.
+    pub fn solve(
+        &self,
+        problem: &NsDiscreteProblem,
+        initial: &FlowFields,
+    ) -> Result<SimpleSolution, SimpleError> {
+        let mut state = SimpleState {
+            problem,
+            fields: initial.clone(),
+            workspace: SimpleWorkspace::new(problem.n_internal_faces),
+        };
+        self.solve_view(&mut state)
+    }
+
+    /// Run the SIMPLE outer loop through a generic flow view (Q9 C2).
+    pub fn solve_view<V: SimpleView>(&self, view: &mut V) -> Result<SimpleSolution, SimpleError> {
+        let SimpleViewParts {
+            problem,
+            fields,
+            workspace,
+        } = view.split();
+        validate_fields(fields, problem.n_cells)?;
+        let n_cells = problem.n_cells;
+        let n_internal = problem.n_internal_faces;
+        let settings = &problem.settings;
+
+        let grad_p_initial = problem.compute_gradient(&fields.pressure)?;
+        let zero_d = vec![0.0; n_cells];
+        workspace.internal_flux = problem
+            .compute_rhie_chow_flux(fields, &grad_p_initial, &zero_d)?
+            .internal_flux;
+
+        let mut momentum_residual_history = Vec::new();
+        let mut continuity_residual_history = Vec::new();
+        let mut first_momentum: Option<f64> = None;
+        let mut first_continuity: Option<f64> = None;
+        let mut converged = false;
+        let mut iterations = 0;
+
+        for outer in 0..settings.max_iterations {
+            iterations = outer + 1;
+            let gradient = problem.compute_gradient(&fields.pressure)?;
+            let momentum = problem.assemble_momentum_with_gradient(
+                fields,
+                &workspace.internal_flux,
+                &gradient,
+            )?;
+
+            let rhs_refs: [&[f64]; 3] = [&momentum.rhs_x, &momentum.rhs_y, &momentum.rhs_z];
+            let rhs_scale = norm(rhs_refs[0])
+                .max(norm(rhs_refs[1]))
+                .max(norm(rhs_refs[2]));
+            let mut momentum_residual = 0.0_f64;
+            for (component, rhs) in rhs_refs.iter().enumerate() {
+                let residual =
+                    linear_residual_norm(&momentum.matrix, &fields.velocity[component], rhs);
+                momentum_residual = momentum_residual.max(residual);
+                let solved = SteadyLinearSolve
+                    .solve_linear(&momentum.matrix, rhs, &settings.momentum_solver)
+                    .map_err(|error| {
+                        SimpleError::new(format!(
+                            "momentum component {component} solve failed: {}",
+                            error.message()
+                        ))
+                    })?;
+                if !solved.converged {
+                    return Err(SimpleError::new(format!(
+                        "momentum component {component} solve did not converge after {} iterations",
+                        solved.iterations
+                    )));
+                }
+                fields.velocity[component] = solved.values;
+            }
+
+            let mut d_momentum = vec![0.0; n_cells];
+            for (cell, (&volume, &diagonal)) in problem
+                .cell_volumes
+                .iter()
+                .zip(momentum.diagonal.iter())
+                .enumerate()
+            {
+                if !diagonal.is_finite() || diagonal <= 0.0 {
+                    return Err(SimpleError::new(format!(
+                        "cell {cell} has invalid relaxed momentum diagonal {diagonal}"
+                    )));
+                }
+                d_momentum[cell] = volume / diagonal;
+            }
+
+            let rhie = problem.compute_rhie_chow_flux(fields, &gradient, &d_momentum)?;
+            workspace.internal_flux = rhie.internal_flux.clone();
+            let pressure_system =
+                problem.assemble_pressure_correction(&rhie.face_g, &workspace.internal_flux)?;
+            let continuity_residual = norm(&pressure_system.continuity);
+
+            momentum_residual_history.push(momentum_residual);
+            continuity_residual_history.push(continuity_residual);
+
+            let momentum_initial = *first_momentum.get_or_insert(momentum_residual);
+            let continuity_initial = *first_continuity.get_or_insert(continuity_residual);
+            let momentum_relative = relative_residual(momentum_residual, momentum_initial);
+            let continuity_relative = relative_residual(continuity_residual, continuity_initial);
+            let momentum_converged = momentum_residual == 0.0
+                || momentum_relative <= settings.momentum_tolerance
+                || momentum_residual <= 1e-12 * rhs_scale;
+            let continuity_converged = continuity_residual
+                <= settings.continuity_absolute_tolerance
+                || continuity_relative <= settings.continuity_tolerance;
+            if momentum_converged && continuity_converged {
+                converged = true;
+                break;
+            }
+
+            let pressure_solved = SteadyLinearSolve
+                .solve_linear(
+                    &pressure_system.matrix,
+                    &pressure_system.rhs,
+                    &settings.pressure_solver,
+                )
+                .map_err(|error| {
+                    SimpleError::new(format!(
+                        "pressure correction solve failed: {}",
+                        error.message()
+                    ))
+                })?;
+            if !pressure_solved.converged {
+                return Err(SimpleError::new(format!(
+                    "pressure correction solve did not converge after {} iterations",
+                    pressure_solved.iterations
+                )));
+            }
+            let p_correction = pressure_solved.values;
+            for (pressure, &correction) in fields.pressure.iter_mut().zip(&p_correction) {
+                *pressure += settings.pressure_relaxation * correction;
+            }
+            fields.pressure[problem.pressure_reference_cell] = problem.pressure_reference_value;
+
+            let grad_p_correction = problem.compute_gradient(&p_correction)?;
+            let [ux, uy, uz] = &mut fields.velocity;
+            correct_cell_velocity(
+                0..n_cells,
+                &d_momentum,
+                &grad_p_correction.x,
+                &grad_p_correction.y,
+                &grad_p_correction.z,
+                ux,
+                uy,
+                uz,
+            );
+            correct_mass_flux_internal_faces(
+                0..n_internal,
+                &problem.internal_owner,
+                &problem.internal_neighbour,
+                &rhie.face_g,
+                &p_correction,
+                &mut workspace.internal_flux,
+            );
+        }
+
+        Ok(SimpleSolution {
+            fields: fields.clone(),
+            iterations,
+            momentum_residual_history,
+            continuity_residual_history,
+            converged,
+        })
+    }
+}
+
+fn relative_residual(current: f64, initial: f64) -> f64 {
+    if initial > 0.0 {
+        current / initial
+    } else if current == 0.0 {
+        0.0
+    } else {
+        f64::INFINITY
+    }
+}
+
+fn linear_residual_norm(matrix: &BlockCsrMatrix, values: &[f64], rhs: &[f64]) -> f64 {
+    let mut product = vec![0.0; rhs.len()];
+    matrix
+        .spmv(values, &mut product)
+        .expect("matrix and velocity field shapes are validated by the SIMPLE core");
+    for (entry, &target) in product.iter_mut().zip(rhs) {
+        *entry = target - *entry;
+    }
+    norm(&product)
+}
+
+fn vector_length(vector: [f64; 3]) -> f64 {
+    (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt()
+}
+
+fn validate_fields(fields: &FlowFields, n_cells: usize) -> Result<(), SimpleError> {
+    for (component, values) in fields.velocity.iter().enumerate() {
+        if values.len() != n_cells {
+            return Err(SimpleError::new(format!(
+                "velocity component {component} length {} does not match n_cells {n_cells}",
+                values.len()
+            )));
+        }
+    }
+    if fields.pressure.len() != n_cells {
+        return Err(SimpleError::new(format!(
+            "pressure length {} does not match n_cells {n_cells}",
+            fields.pressure.len()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_settings(
+    settings: &SimpleSettings,
+    n_cells: usize,
+) -> Result<PressureReference, SimpleError> {
+    if !settings.density.is_finite() || settings.density <= 0.0 {
+        return Err(SimpleError::new(format!(
+            "invalid density {}: must be finite and positive",
+            settings.density
+        )));
+    }
+    if !settings.viscosity.is_finite() || settings.viscosity <= 0.0 {
+        return Err(SimpleError::new(format!(
+            "invalid viscosity {}: must be finite and positive",
+            settings.viscosity
+        )));
+    }
+    for (name, value) in [
+        ("velocity_relaxation", settings.velocity_relaxation),
+        ("pressure_relaxation", settings.pressure_relaxation),
+    ] {
+        if !value.is_finite() || value <= 0.0 || value > 1.0 {
+            return Err(SimpleError::new(format!(
+                "invalid {name} {value}: must be finite in (0, 1]"
+            )));
+        }
+    }
+    for (name, value) in [
+        ("momentum_tolerance", settings.momentum_tolerance),
+        ("continuity_tolerance", settings.continuity_tolerance),
+    ] {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(SimpleError::new(format!(
+                "invalid {name} {value}: must be finite and positive"
+            )));
+        }
+    }
+    if !settings.continuity_absolute_tolerance.is_finite()
+        || settings.continuity_absolute_tolerance < 0.0
+    {
+        return Err(SimpleError::new(format!(
+            "invalid continuity_absolute_tolerance {}: must be finite and non-negative",
+            settings.continuity_absolute_tolerance
+        )));
+    }
+    if settings.max_iterations == 0 {
+        return Err(SimpleError::new(
+            "invalid max_iterations 0: must be greater than 0",
+        ));
+    }
+    for (name, config) in [
+        ("momentum_solver", &settings.momentum_solver),
+        ("pressure_solver", &settings.pressure_solver),
+    ] {
+        if !config.tolerance.is_finite() || config.tolerance <= 0.0 {
+            return Err(SimpleError::new(format!(
+                "invalid {name} tolerance {}: must be finite and positive",
+                config.tolerance
+            )));
+        }
+        if config.max_iterations == 0 {
+            return Err(SimpleError::new(format!(
+                "invalid {name} max_iterations 0: must be greater than 0"
+            )));
+        }
+    }
+    let Some(reference) = settings.pressure_reference else {
+        return Err(SimpleError::new(
+            "pressure reference is required for the closed-domain SIMPLE core",
+        ));
+    };
+    if reference.cell >= n_cells {
+        return Err(SimpleError::new(format!(
+            "pressure reference cell {} out of range for {n_cells} cells",
+            reference.cell
+        )));
+    }
+    if !reference.value.is_finite() {
+        return Err(SimpleError::new(format!(
+            "pressure reference value {} must be finite",
+            reference.value
+        )));
+    }
+    Ok(reference)
+}
+
+fn validate_patch_names(
+    mesh: &mesh_core::MeshData,
+    boundaries: &BTreeMap<String, FlowPatchBoundary>,
+) -> Result<(), SimpleError> {
+    let patch_names: std::collections::HashSet<&str> = mesh
+        .boundaries
+        .iter()
+        .map(|patch| patch.name.as_str())
+        .collect();
+    for name in boundaries.keys() {
+        if !patch_names.contains(name.as_str()) {
+            return Err(SimpleError::new(format!(
+                "unknown boundary patch `{name}` in SIMPLE boundary conditions"
+            )));
+        }
+    }
+    for patch in &mesh.boundaries {
+        if !boundaries.contains_key(&patch.name) {
+            return Err(SimpleError::new(format!(
+                "missing boundary conditions for patch `{}`",
+                patch.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_patch_boundary(
+    patch_name: &str,
+    boundary: &FlowPatchBoundary,
+) -> Result<(), SimpleError> {
+    let first_kind = boundary.velocity[0].kind;
+    if boundary
+        .velocity
+        .iter()
+        .any(|component| component.kind != first_kind)
+    {
+        return Err(SimpleError::new(format!(
+            "boundary patch `{patch_name}` must use the same velocity boundary type for all components (shared momentum matrix)"
+        )));
+    }
+    if first_kind != BoundaryKind::Dirichlet {
+        return Err(SimpleError::new(format!(
+            "boundary patch `{patch_name}`: SIMPLE core currently supports velocity Dirichlet boundary conditions only"
+        )));
+    }
+    for (component, condition) in boundary.velocity.iter().enumerate() {
+        if !condition.value.is_finite() {
+            return Err(SimpleError::new(format!(
+                "boundary patch `{patch_name}` velocity component {component} value {} must be finite",
+                condition.value
+            )));
+        }
+    }
+    if boundary.pressure.kind != BoundaryKind::Neumann || boundary.pressure.value != 0.0 {
+        return Err(SimpleError::new(format!(
+            "boundary patch `{patch_name}`: SIMPLE core supports only zero-gradient Neumann pressure boundary conditions"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relative_residual;
+
+    #[test]
+    fn relative_residual_handles_zero_initial_residual() {
+        assert_eq!(relative_residual(0.0, 0.0), 0.0);
+        assert!(relative_residual(1.0, 0.0).is_infinite());
+        assert_eq!(relative_residual(2.0, 4.0), 0.5);
+    }
+}

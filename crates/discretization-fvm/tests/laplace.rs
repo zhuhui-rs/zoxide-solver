@@ -166,7 +166,12 @@ fn solves_patch_laplacian_through_steady_solve_and_solver_context() {
     context
         .set_linear_system(problem.matrix, problem.rhs, problem.solver)
         .expect("linear system shape must be valid");
-    let via_context = context.solve_steady().expect("context solve must succeed");
+    let view = context
+        .linear_problem()
+        .expect("context linear problem must succeed");
+    let via_context = solver::steady::SteadyLinearSolve
+        .solve(&view)
+        .expect("context solve must succeed");
     assert!(via_context.converged);
     assert_eq!(via_context.values.len(), expected.len());
     for (actual, expected_value) in via_context.values.iter().zip(expected.iter()) {
