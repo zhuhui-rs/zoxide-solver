@@ -1,6 +1,6 @@
 //! Property-based tests for FVM kernels.
 
-use std::ops::Range;
+#![allow(clippy::type_complexity)]
 
 use fvm_kernels::{
     assemble_convection_boundary_faces__central,
@@ -16,13 +16,13 @@ use fvm_kernels::{
     wls_gradient,
 };
 use proptest::prelude::*;
+use proptest::strategy::BoxedStrategy;
+
+mod common;
+use common::{BoundaryKernel, InternalKernel, NeumannKernel};
 
 const N_CELLS: usize = 4;
 
-type InternalKernel =
-    fn(Range<usize>, &[usize], &[usize], &[f64], &[usize], &[usize], &[usize], &mut [f64]);
-type BoundaryKernel = fn(Range<usize>, &[usize], &[f64], &[f64], &[usize], &mut [f64], &mut [f64]);
-type NeumannKernel = fn(Range<usize>, &[usize], &[f64], &[usize], &mut [f64]);
 type BoundaryAssemblyCase = (
     Vec<(usize, usize)>,
     Vec<f64>,
@@ -31,25 +31,191 @@ type BoundaryAssemblyCase = (
     Vec<f64>,
     f64,
 );
-type WlsCase = (
-    Vec<usize>,
-    Vec<usize>,
-    Vec<f64>,
-    Vec<f64>,
-    Vec<f64>,
-    Vec<f64>,
-);
 
-fn small_f64() -> impl Strategy<Value = f64> {
-    (-100i64..=100).prop_map(|value| value as f64 / 4.0)
+#[derive(Clone, Copy)]
+enum ValueKind {
+    Small,
+    NonNeg,
+    Unit,
 }
 
-fn nonneg_f64() -> impl Strategy<Value = f64> {
-    (0i64..=100).prop_map(|value| value as f64 / 4.0)
+fn value_strategy(kind: ValueKind) -> BoxedStrategy<f64> {
+    match kind {
+        ValueKind::Small => (-100i64..=100).prop_map(|value| value as f64 / 4.0).boxed(),
+        ValueKind::NonNeg => (0i64..=100).prop_map(|value| value as f64 / 4.0).boxed(),
+        ValueKind::Unit => (0i64..=100).prop_map(|value| value as f64 / 100.0).boxed(),
+    }
 }
 
-fn unit_f64() -> impl Strategy<Value = f64> {
-    (0i64..=100).prop_map(|value| value as f64 / 100.0)
+fn f64_vec(kind: ValueKind, len: usize) -> BoxedStrategy<Vec<f64>> {
+    prop::collection::vec(value_strategy(kind), len).boxed()
+}
+
+fn f64_vecs(kind: ValueKind, count: usize, len: usize) -> BoxedStrategy<Vec<Vec<f64>>> {
+    prop::collection::vec(f64_vec(kind, len), count..=count).boxed()
+}
+
+fn fixed<const N: usize>(vectors: Vec<Vec<f64>>) -> [Vec<f64>; N] {
+    vectors.try_into().expect("fixed number of vectors")
+}
+
+fn pair_vec(len: usize) -> BoxedStrategy<Vec<(usize, usize)>> {
+    prop::collection::vec((0usize..N_CELLS, 0usize..N_CELLS), len).boxed()
+}
+
+fn sized_case<T: std::fmt::Debug + 'static>(
+    min: usize,
+    max: usize,
+    build: impl Fn(usize) -> BoxedStrategy<T> + 'static,
+) -> BoxedStrategy<T> {
+    (min..=max).prop_flat_map(build).boxed()
+}
+
+fn pair_vec_case(kind: ValueKind) -> BoxedStrategy<(Vec<(usize, usize)>, Vec<f64>)> {
+    sized_case(1, 8, move |m| (pair_vec(m), f64_vec(kind, m)).boxed())
+}
+
+fn face_flux_case() -> BoxedStrategy<(Vec<(usize, usize)>, Vec<f64>, Vec<f64>, Vec<f64>)> {
+    sized_case(1, 8, |m| {
+        (
+            pair_vec(m),
+            f64_vec(ValueKind::Small, m),
+            f64_vec(ValueKind::Small, m),
+            f64_vec(ValueKind::Small, N_CELLS),
+        )
+            .boxed()
+    })
+}
+
+fn mass_flux_case() -> BoxedStrategy<(Vec<f64>, Vec<f64>, Vec<f64>, f64, f64, f64)> {
+    sized_case(1, 8, |m| {
+        (
+            f64_vec(ValueKind::Small, m),
+            f64_vec(ValueKind::Small, m),
+            f64_vec(ValueKind::Small, m),
+            value_strategy(ValueKind::Small),
+            value_strategy(ValueKind::Small),
+            value_strategy(ValueKind::Small),
+        )
+            .boxed()
+    })
+}
+
+fn boundary_assembly_case() -> BoxedStrategy<BoundaryAssemblyCase> {
+    sized_case(1, 8, |m| {
+        (
+            pair_vec(m),
+            f64_vec(ValueKind::NonNeg, m),
+            f64_vecs(ValueKind::Small, 3, m),
+            value_strategy(ValueKind::Small),
+        )
+            .prop_map(|(pairs, conductance, vectors, constant)| {
+                let [boundary_values, area, gradient] = fixed::<3>(vectors);
+                (
+                    pairs,
+                    conductance,
+                    boundary_values,
+                    area,
+                    gradient,
+                    constant,
+                )
+            })
+            .boxed()
+    })
+}
+
+fn boundary_convection_case() -> BoxedStrategy<(Vec<(usize, usize)>, Vec<f64>, Vec<f64>)> {
+    sized_case(1, 8, |m| {
+        (pair_vec(m), f64_vecs(ValueKind::Small, 2, m))
+            .prop_map(|(pairs, vectors)| {
+                let [flux, boundary_values] = fixed::<2>(vectors);
+                (pairs, flux, boundary_values)
+            })
+            .boxed()
+    })
+}
+
+fn relax_field_case() -> BoxedStrategy<(Vec<f64>, Vec<f64>, f64, f64)> {
+    (0usize..=8)
+        .prop_flat_map(|n| {
+            (
+                f64_vec(ValueKind::Small, n),
+                f64_vec(ValueKind::Small, n),
+                value_strategy(ValueKind::Unit),
+                value_strategy(ValueKind::Unit),
+            )
+                .boxed()
+        })
+        .boxed()
+}
+
+fn momentum_dirichlet_case() -> BoxedStrategy<(Vec<(usize, usize)>, Vec<Vec<f64>>)> {
+    sized_case(1, 8, |m| {
+        (pair_vec(m), f64_vecs(ValueKind::Small, 5, m)).boxed()
+    })
+}
+
+fn relax_momentum_case() -> BoxedStrategy<(Vec<Vec<f64>>, Vec<f64>, f64)> {
+    sized_case(1, 6, |n| {
+        (
+            f64_vecs(ValueKind::Small, 7, n),
+            f64_vec(ValueKind::NonNeg, n),
+            (25i64..=100).prop_map(|value| value as f64 / 100.0).boxed(),
+        )
+            .boxed()
+    })
+}
+
+fn rhie_chow_case() -> BoxedStrategy<(
+    Vec<(usize, usize)>,
+    Vec<f64>,
+    Vec<Vec<f64>>,
+    f64,
+    Vec<Vec<f64>>,
+)> {
+    sized_case(1, 8, |m| {
+        (
+            pair_vec(m),
+            f64_vec(ValueKind::Unit, m),
+            f64_vecs(ValueKind::Small, 5, m),
+            value_strategy(ValueKind::Small),
+            f64_vecs(ValueKind::Small, 8, N_CELLS),
+        )
+            .boxed()
+    })
+}
+
+fn correct_cell_velocity_case() -> BoxedStrategy<Vec<Vec<f64>>> {
+    sized_case(1, 6, |n| f64_vecs(ValueKind::Small, 7, n).boxed())
+}
+
+fn wls_case() -> BoxedStrategy<(
+    Vec<usize>,
+    Vec<usize>,
+    (Vec<f64>, Vec<f64>, Vec<f64>),
+    Vec<f64>,
+)> {
+    prop::collection::vec(0usize..=3, N_CELLS)
+        .prop_flat_map(|counts| {
+            let mut row_offsets = Vec::with_capacity(N_CELLS + 1);
+            row_offsets.push(0);
+            for count in counts {
+                row_offsets.push(row_offsets.last().expect("offset") + count);
+            }
+            let entries = *row_offsets.last().expect("last offset");
+            (
+                Just(row_offsets),
+                prop::collection::vec(0usize..N_CELLS, entries),
+                (
+                    f64_vec(ValueKind::Small, entries),
+                    f64_vec(ValueKind::Small, entries),
+                    f64_vec(ValueKind::Small, entries),
+                ),
+                f64_vec(ValueKind::Small, N_CELLS),
+            )
+                .boxed()
+        })
+        .boxed()
 }
 
 fn close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), TestCaseError> {
@@ -67,49 +233,19 @@ fn close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), TestCa
     Ok(())
 }
 
-fn face_pairs_and_conductance() -> impl Strategy<Value = (Vec<(usize, usize)>, Vec<f64>)> {
-    (1usize..=8).prop_flat_map(|m| {
-        (
-            prop::collection::vec((0usize..N_CELLS, 0usize..N_CELLS), m),
-            prop::collection::vec(nonneg_f64(), m),
-        )
-    })
+fn all_close(actual: &[f64], expected: &[f64], tol: f64, label: &str) -> Result<(), TestCaseError> {
+    for (actual, expected) in actual.iter().zip(expected) {
+        close(*actual, *expected, tol, label)?;
+    }
+    Ok(())
 }
 
-fn face_pairs_and_flux() -> impl Strategy<Value = (Vec<(usize, usize)>, Vec<f64>)> {
-    (1usize..=8).prop_flat_map(|m| {
-        (
-            prop::collection::vec((0usize..N_CELLS, 0usize..N_CELLS), m),
-            prop::collection::vec(small_f64(), m),
-        )
-    })
+fn diag_slots(n_cells: usize) -> Vec<usize> {
+    (0..n_cells).collect()
 }
 
-fn boundary_assembly_case() -> impl Strategy<Value = BoundaryAssemblyCase> {
-    (1usize..=8).prop_flat_map(|m| {
-        (
-            prop::collection::vec((0usize..N_CELLS, 0usize..N_CELLS), m),
-            prop::collection::vec(nonneg_f64(), m),
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-            small_f64(),
-        )
-    })
-}
-
-fn internal_convection_case() -> impl Strategy<Value = (Vec<(usize, usize)>, Vec<f64>)> {
-    face_pairs_and_flux()
-}
-
-fn boundary_convection_case() -> impl Strategy<Value = (Vec<(usize, usize)>, Vec<f64>, Vec<f64>)> {
-    (1usize..=8).prop_flat_map(|m| {
-        (
-            prop::collection::vec((0usize..N_CELLS, 0usize..N_CELLS), m),
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-        )
-    })
+fn owners_of(pairs: &[(usize, usize)]) -> Vec<usize> {
+    pairs.iter().map(|&(owner, _)| owner).collect()
 }
 
 fn owners_and_neighbours(pairs: &[(usize, usize)]) -> (Vec<usize>, Vec<usize>) {
@@ -119,12 +255,54 @@ fn owners_and_neighbours(pairs: &[(usize, usize)]) -> (Vec<usize>, Vec<usize>) {
     )
 }
 
-fn upwind_split(flux: f64) -> (f64, f64) {
-    if flux > 0.0 {
-        (flux, 0.0)
+fn split_flux(flux: f64, upwind: bool) -> (f64, f64) {
+    if upwind {
+        if flux > 0.0 {
+            (flux, 0.0)
+        } else {
+            (0.0, flux)
+        }
     } else {
-        (0.0, flux)
+        let half = 0.5 * flux;
+        (half, half)
     }
+}
+
+struct AssemblySlots {
+    owners: Vec<usize>,
+    neighbours: Vec<usize>,
+    diag_slot: Vec<usize>,
+    owner_off: Vec<usize>,
+    neighbour_off: Vec<usize>,
+}
+
+impl AssemblySlots {
+    fn new(pairs: &[(usize, usize)]) -> Self {
+        let m = pairs.len();
+        let (owners, neighbours) = owners_and_neighbours(pairs);
+        Self {
+            owners,
+            neighbours,
+            diag_slot: diag_slots(N_CELLS),
+            owner_off: (0..m).map(|face| N_CELLS + 2 * face).collect(),
+            neighbour_off: (0..m).map(|face| N_CELLS + 2 * face + 1).collect(),
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.diag_slot.len() + 2 * self.owner_off.len()
+    }
+}
+
+fn check_convection_signs(values: &[f64], slots: &AssemblySlots) -> Result<(), TestCaseError> {
+    for cell in 0..slots.diag_slot.len() {
+        prop_assert!(values[slots.diag_slot[cell]] >= -1e-12);
+    }
+    for face in 0..slots.owner_off.len() {
+        prop_assert!(values[slots.owner_off[face]] <= 1e-12);
+        prop_assert!(values[slots.neighbour_off[face]] <= 1e-12);
+    }
+    Ok(())
 }
 
 fn check_internal_convection(
@@ -133,49 +311,32 @@ fn check_internal_convection(
     flux: &[f64],
     upwind: bool,
 ) -> Result<(), TestCaseError> {
+    let slots = AssemblySlots::new(pairs);
     let m = pairs.len();
-    let (owners, neighbours) = owners_and_neighbours(pairs);
-    let diag_slot: Vec<usize> = (0..N_CELLS).collect();
-    let owner_off: Vec<usize> = (0..m).map(|face| N_CELLS + 2 * face).collect();
-    let neighbour_off: Vec<usize> = (0..m).map(|face| N_CELLS + 2 * face + 1).collect();
-    let total = N_CELLS + 2 * m;
+    let total = slots.total();
     let mut values = vec![0.0; total];
     kernel(
         0..m,
-        &owners,
-        &neighbours,
+        &slots.owners,
+        &slots.neighbours,
         flux,
-        &diag_slot,
-        &owner_off,
-        &neighbour_off,
+        &slots.diag_slot,
+        &slots.owner_off,
+        &slots.neighbour_off,
         &mut values,
     );
     let mut expected = vec![0.0; total];
     for (face, &(owner, neighbour)) in pairs.iter().enumerate() {
-        let (positive, negative) = if upwind {
-            upwind_split(flux[face])
-        } else {
-            let half = 0.5 * flux[face];
-            (half, half)
-        };
-        expected[diag_slot[owner]] += positive;
-        expected[owner_off[face]] += negative;
-        expected[neighbour_off[face]] -= positive;
-        expected[diag_slot[neighbour]] -= negative;
+        let (positive, negative) = split_flux(flux[face], upwind);
+        expected[slots.diag_slot[owner]] += positive;
+        expected[slots.owner_off[face]] += negative;
+        expected[slots.neighbour_off[face]] -= positive;
+        expected[slots.diag_slot[neighbour]] -= negative;
     }
-    for (actual, expected_value) in values.iter().zip(&expected) {
-        close(*actual, *expected_value, 1e-12, "internal convection")?;
-    }
-    let total_sum: f64 = values.iter().sum();
-    close(total_sum, 0.0, 1e-12, "internal convection total")?;
+    all_close(&values, &expected, 1e-12, "internal convection")?;
+    close(values.iter().sum(), 0.0, 1e-12, "internal convection total")?;
     if upwind {
-        for cell in 0..N_CELLS {
-            prop_assert!(values[diag_slot[cell]] >= -1e-12);
-        }
-        for face in 0..m {
-            prop_assert!(values[owner_off[face]] <= 1e-12);
-            prop_assert!(values[neighbour_off[face]] <= 1e-12);
-        }
+        check_convection_signs(&values, &slots)?;
     }
     Ok(())
 }
@@ -188,8 +349,8 @@ fn check_boundary_convection(
     upwind: bool,
 ) -> Result<(), TestCaseError> {
     let m = pairs.len();
-    let owners: Vec<usize> = pairs.iter().map(|&(owner, _)| owner).collect();
-    let diag_slot: Vec<usize> = (0..N_CELLS).collect();
+    let owners = owners_of(pairs);
+    let diag_slot = diag_slots(N_CELLS);
     let mut values = vec![0.0; N_CELLS];
     let mut rhs = vec![0.0; N_CELLS];
     kernel(
@@ -204,21 +365,17 @@ fn check_boundary_convection(
     let mut expected_values = vec![0.0; N_CELLS];
     let mut expected_rhs = vec![0.0; N_CELLS];
     for (face, &owner) in owners.iter().enumerate() {
-        let (positive, negative) = if upwind {
-            upwind_split(flux[face])
-        } else {
-            let half = 0.5 * flux[face];
-            (half, half)
-        };
+        let (positive, negative) = split_flux(flux[face], upwind);
         expected_values[owner] += positive;
         expected_rhs[owner] -= negative * boundary[face];
     }
-    for (actual, expected) in values.iter().zip(&expected_values) {
-        close(*actual, *expected, 1e-12, "boundary convection values")?;
-    }
-    for (actual, expected) in rhs.iter().zip(&expected_rhs) {
-        close(*actual, *expected, 1e-12, "boundary convection rhs")?;
-    }
+    all_close(
+        &values,
+        &expected_values,
+        1e-12,
+        "boundary convection values",
+    )?;
+    all_close(&rhs, &expected_rhs, 1e-12, "boundary convection rhs")?;
     Ok(())
 }
 
@@ -228,37 +385,121 @@ fn check_neumann_convection(
     flux: &[f64],
 ) -> Result<(), TestCaseError> {
     let m = pairs.len();
-    let owners: Vec<usize> = pairs.iter().map(|&(owner, _)| owner).collect();
-    let diag_slot: Vec<usize> = (0..N_CELLS).collect();
+    let owners = owners_of(pairs);
+    let diag_slot = diag_slots(N_CELLS);
     let mut values = vec![0.0; N_CELLS];
     kernel(0..m, &owners, flux, &diag_slot, &mut values);
     let mut expected = vec![0.0; N_CELLS];
     for (face, &owner) in owners.iter().enumerate() {
         expected[owner] += flux[face];
     }
-    for (actual, expected_value) in values.iter().zip(&expected) {
-        close(*actual, *expected_value, 1e-12, "neumann convection")?;
+    all_close(&values, &expected, 1e-12, "neumann convection")
+}
+
+fn run_dirichlet_boundary(
+    owners: &[usize],
+    conductance: &[f64],
+    boundary_values: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let diag_slot = diag_slots(N_CELLS);
+    let mut values = vec![0.0; N_CELLS];
+    let mut rhs = vec![0.0; N_CELLS];
+    assemble_dirichlet_boundary(
+        0..owners.len(),
+        owners,
+        conductance,
+        boundary_values,
+        &diag_slot,
+        &mut values,
+        &mut rhs,
+    );
+    (values, rhs)
+}
+
+fn check_relaxed(
+    initial: &[f64],
+    actual: &[f64],
+    target: &[f64],
+    omega: f64,
+    label: &str,
+) -> Result<(), TestCaseError> {
+    for ((&initial, &actual), &target_value) in initial.iter().zip(actual).zip(target) {
+        let expected = initial + omega * (target_value - initial);
+        close(actual, expected, 1e-12, label)?;
     }
     Ok(())
 }
 
-fn wls_case() -> impl Strategy<Value = WlsCase> {
-    prop::collection::vec(0usize..=3, N_CELLS).prop_flat_map(|counts| {
-        let mut row_offsets = Vec::with_capacity(N_CELLS + 1);
-        row_offsets.push(0);
-        for count in counts {
-            row_offsets.push(row_offsets.last().expect("offset") + count);
-        }
-        let entries = *row_offsets.last().expect("last offset");
-        (
-            Just(row_offsets),
-            prop::collection::vec(0usize..N_CELLS, entries),
-            prop::collection::vec(small_f64(), entries),
-            prop::collection::vec(small_f64(), entries),
-            prop::collection::vec(small_f64(), entries),
-            prop::collection::vec(small_f64(), N_CELLS),
-        )
-    })
+fn run_wls_gradient(
+    row_offsets: &[usize],
+    col_indices: &[usize],
+    vectors: &[&[f64]; 4],
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let [coeff_x, coeff_y, coeff_z, phi] = *vectors;
+    let mut grad_x = vec![0.0; N_CELLS];
+    let mut grad_y = vec![0.0; N_CELLS];
+    let mut grad_z = vec![0.0; N_CELLS];
+    wls_gradient(
+        0..N_CELLS,
+        row_offsets,
+        col_indices,
+        coeff_x,
+        coeff_y,
+        coeff_z,
+        phi,
+        &mut grad_x,
+        &mut grad_y,
+        &mut grad_z,
+    );
+    (grad_x, grad_y, grad_z)
+}
+
+fn run_relax_momentum(
+    diag: &[f64],
+    inputs: &[&[f64]; 7],
+    alpha: f64,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let [volume, grad_x, grad_y, grad_z, ux, uy, uz] = *inputs;
+    let diag_slot = diag_slots(diag.len());
+    let mut values = diag.to_vec();
+    let mut rhs_x = ux.to_vec();
+    let mut rhs_y = uy.to_vec();
+    let mut rhs_z = uz.to_vec();
+    relax_momentum(
+        0..diag.len(),
+        &diag_slot,
+        volume,
+        grad_x,
+        grad_y,
+        grad_z,
+        ux,
+        uy,
+        uz,
+        alpha,
+        &mut values,
+        &mut rhs_x,
+        &mut rhs_y,
+        &mut rhs_z,
+    );
+    (values, rhs_x, rhs_y, rhs_z)
+}
+
+fn run_correct_cell_velocity(vectors: &[&[f64]; 7]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let [d_momentum, grad_x, grad_y, grad_z, ux, uy, uz] = *vectors;
+    let mut corrected_x = ux.to_vec();
+    let mut corrected_y = uy.to_vec();
+    let mut corrected_z = uz.to_vec();
+    correct_cell_velocity(
+        0..d_momentum.len(),
+        d_momentum,
+        grad_x,
+        grad_y,
+        grad_z,
+        &mut corrected_x,
+        &mut corrected_y,
+        &mut corrected_z,
+    );
+    (corrected_x, corrected_y, corrected_z)
 }
 
 proptest! {
@@ -266,14 +507,7 @@ proptest! {
 
     #[test]
     fn face_flux_kernels_match_two_point_formulas(
-        ((pairs, conductance, boundary_values), phi) in (
-            (1usize..=8).prop_flat_map(|m| (
-                prop::collection::vec((0usize..N_CELLS, 0usize..N_CELLS), m),
-                prop::collection::vec(small_f64(), m),
-                prop::collection::vec(small_f64(), m),
-            )),
-            prop::collection::vec(small_f64(), N_CELLS),
-        ),
+        (pairs, conductance, boundary_values, phi) in face_flux_case(),
     ) {
         let m = pairs.len();
         let (owners, neighbours) = owners_and_neighbours(&pairs);
@@ -305,39 +539,13 @@ proptest! {
 
     #[test]
     fn mass_flux_kernels_match_velocity_dot_area(
-        case in (1usize..=8).prop_flat_map(|m| (
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-            small_f64(),
-            small_f64(),
-            small_f64(),
-        )),
+        (area_x, area_y, area_z, ux, uy, uz) in mass_flux_case(),
     ) {
-        let (area_x, area_y, area_z, ux, uy, uz) = case;
         let m = area_x.len();
         let mut internal = vec![0.0; m];
         let mut boundary = vec![0.0; m];
-        mass_flux_internal_faces(
-            0..m,
-            &area_x,
-            &area_y,
-            &area_z,
-            &mut internal,
-            ux,
-            uy,
-            uz,
-        );
-        mass_flux_boundary_faces(
-            0..m,
-            &area_x,
-            &area_y,
-            &area_z,
-            &mut boundary,
-            ux,
-            uy,
-            uz,
-        );
+        mass_flux_internal_faces(0..m, &area_x, &area_y, &area_z, &mut internal, ux, uy, uz);
+        mass_flux_boundary_faces(0..m, &area_x, &area_y, &area_z, &mut boundary, ux, uy, uz);
         for face in 0..m {
             let expected = ux * area_x[face] + uy * area_y[face] + uz * area_z[face];
             close(internal[face], expected, 1e-12, "mass_flux_internal_faces")?;
@@ -347,95 +555,61 @@ proptest! {
 
     #[test]
     fn diffusion_assembly_scatters_conductances_and_conserves_total(
-        (pairs, conductance) in face_pairs_and_conductance(),
+        (pairs, conductance) in pair_vec_case(ValueKind::NonNeg),
     ) {
+        let slots = AssemblySlots::new(&pairs);
         let m = pairs.len();
-        let (owners, neighbours) = owners_and_neighbours(&pairs);
-        let diag_slot: Vec<usize> = (0..N_CELLS).collect();
-        let owner_off: Vec<usize> = (0..m).map(|face| N_CELLS + 2 * face).collect();
-        let neighbour_off: Vec<usize> = (0..m).map(|face| N_CELLS + 2 * face + 1).collect();
-        let mut values = vec![0.0; N_CELLS + 2 * m];
+        let mut values = vec![0.0; slots.total()];
         assemble_internal_faces(
             0..m,
-            &owners,
-            &neighbours,
+            &slots.owners,
+            &slots.neighbours,
             &conductance,
-            &diag_slot,
-            &owner_off,
-            &neighbour_off,
+            &slots.diag_slot,
+            &slots.owner_off,
+            &slots.neighbour_off,
             &mut values,
         );
-        let mut expected = vec![0.0; N_CELLS + 2 * m];
+        let mut expected = vec![0.0; slots.total()];
         for (face, &(owner, neighbour)) in pairs.iter().enumerate() {
             let g = conductance[face];
-            expected[diag_slot[owner]] += g;
-            expected[diag_slot[neighbour]] += g;
-            expected[owner_off[face]] -= g;
-            expected[neighbour_off[face]] -= g;
+            for (slot, contribution) in [
+                (slots.diag_slot[owner], g),
+                (slots.diag_slot[neighbour], g),
+                (slots.owner_off[face], -g),
+                (slots.neighbour_off[face], -g),
+            ] {
+                expected[slot] += contribution;
+            }
         }
-        for (actual, expected_value) in values.iter().zip(&expected) {
-            close(*actual, *expected_value, 1e-12, "assemble_internal_faces")?;
-        }
-        let total: f64 = values.iter().sum();
-        close(total, 0.0, 1e-12, "diffusion total conservation")?;
-        for cell in 0..N_CELLS {
-            prop_assert!(values[diag_slot[cell]] >= -1e-12);
-        }
-        for face in 0..m {
-            prop_assert!(values[owner_off[face]] <= 1e-12);
-            prop_assert!(values[neighbour_off[face]] <= 1e-12);
-        }
+        all_close(&values, &expected, 1e-12, "assemble_internal_faces")?;
+        close(values.iter().sum(), 0.0, 1e-12, "diffusion total conservation")?;
+        check_convection_signs(&values, &slots)?;
     }
 
     #[test]
     fn boundary_assembly_matches_reference_and_constant_dirichlet_balance(
         (pairs, conductance, boundary_values, area, gradient, constant) in boundary_assembly_case(),
     ) {
+        let owners = owners_of(&pairs);
         let m = pairs.len();
-        let owners: Vec<usize> = pairs.iter().map(|&(owner, _)| owner).collect();
-        let diag_slot: Vec<usize> = (0..N_CELLS).collect();
-        let mut values = vec![0.0; N_CELLS];
-        let mut rhs = vec![0.0; N_CELLS];
-        assemble_dirichlet_boundary(
-            0..m,
-            &owners,
-            &conductance,
-            &boundary_values,
-            &diag_slot,
-            &mut values,
-            &mut rhs,
-        );
+        let (values, mut rhs) = run_dirichlet_boundary(&owners, &conductance, &boundary_values);
         let mut expected_values = vec![0.0; N_CELLS];
         let mut expected_rhs = vec![0.0; N_CELLS];
         for (face, &owner) in owners.iter().enumerate() {
             expected_values[owner] += conductance[face];
             expected_rhs[owner] += conductance[face] * boundary_values[face];
         }
-        for (actual, expected) in values.iter().zip(&expected_values) {
-            close(*actual, *expected, 1e-12, "dirichlet values")?;
-        }
-        for (actual, expected) in rhs.iter().zip(&expected_rhs) {
-            close(*actual, *expected, 1e-12, "dirichlet rhs")?;
-        }
+        all_close(&values, &expected_values, 1e-12, "dirichlet values")?;
+        all_close(&rhs, &expected_rhs, 1e-12, "dirichlet rhs")?;
         assemble_neumann_boundary(0..m, &owners, &area, &gradient, &mut rhs);
         for (face, &owner) in owners.iter().enumerate() {
             expected_rhs[owner] -= area[face] * gradient[face];
         }
-        for (actual, expected) in rhs.iter().zip(&expected_rhs) {
-            close(*actual, *expected, 1e-12, "neumann rhs")?;
-        }
+        all_close(&rhs, &expected_rhs, 1e-12, "neumann rhs")?;
         let constant_boundary = vec![constant; m];
-        let mut const_values = vec![0.0; N_CELLS];
-        let mut const_rhs = vec![0.0; N_CELLS];
-        assemble_dirichlet_boundary(
-            0..m,
-            &owners,
-            &conductance,
-            &constant_boundary,
-            &diag_slot,
-            &mut const_values,
-            &mut const_rhs,
-        );
+        let (const_values, const_rhs) =
+            run_dirichlet_boundary(&owners, &conductance, &constant_boundary);
         for cell in 0..N_CELLS {
             close(
                 const_rhs[cell],
@@ -448,42 +622,24 @@ proptest! {
 
     #[test]
     fn relax_field_matches_convex_combination_and_semigroup(
-        (phi_raw, target, omega1, omega2) in
-            prop::collection::vec(small_f64(), 0..=8).prop_flat_map(|phi_raw| (
-                Just(phi_raw.clone()),
-                prop::collection::vec(small_f64(), phi_raw.len()),
-                unit_f64(),
-                unit_f64(),
-            )),
+        (phi_raw, target, omega1, omega2) in relax_field_case(),
     ) {
         let n = phi_raw.len();
         let mut phi = phi_raw.clone();
         relax_field(0..n, &mut phi, &target, omega1);
-        for (actual, (initial, target_value)) in
-            phi.iter().zip(phi_raw.iter().zip(&target))
-        {
-            let expected = initial + omega1 * (target_value - initial);
-            close(*actual, expected, 1e-12, "relax_field")?;
-        }
+        check_relaxed(&phi_raw, &phi, &target, omega1, "relax_field")?;
         let mut composed = phi.clone();
         relax_field(0..n, &mut composed, &target, omega2);
         let combined = omega1 + omega2 - omega1 * omega2;
-        for (actual, (initial, target_value)) in
-            composed.iter().zip(phi_raw.iter().zip(&target))
-        {
-            let expected = initial + combined * (target_value - initial);
-            close(*actual, expected, 1e-10, "relax_field semigroup")?;
-        }
+        check_relaxed(&phi_raw, &composed, &target, combined, "relax_field semigroup")?;
         let mut fixed = target.clone();
         relax_field(0..n, &mut fixed, &target, omega1);
-        for (actual, expected) in fixed.iter().zip(&target) {
-            close(*actual, *expected, 1e-12, "relax_field fixed point")?;
-        }
+        all_close(&fixed, &target, 1e-12, "relax_field fixed point")?;
     }
 
     #[test]
     fn internal_convection_kernels_match_reference_and_conserve_total(
-        (pairs, flux) in internal_convection_case(),
+        (pairs, flux) in pair_vec_case(ValueKind::Small),
     ) {
         check_internal_convection(
             assemble_convection_internal_faces__first_order_upwind,
@@ -531,23 +687,14 @@ proptest! {
 
     #[test]
     fn momentum_dirichlet_boundary_matches_reference(
-        case in (1usize..=8).prop_flat_map(|m| (
-            prop::collection::vec((0usize..N_CELLS, 0usize..N_CELLS), m),
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-            prop::collection::vec(small_f64(), m),
-        )),
+        (pairs, vectors) in momentum_dirichlet_case(),
     ) {
-        let (pairs, conductance, flux, boundary_x, boundary_y, boundary_z) = case;
+        let [conductance, flux, boundary_x, boundary_y, boundary_z] = fixed::<5>(vectors);
+        let owners = owners_of(&pairs);
         let m = pairs.len();
-        let owners: Vec<usize> = pairs.iter().map(|&(owner, _)| owner).collect();
-        let diag_slot: Vec<usize> = (0..N_CELLS).collect();
-        let mut values = vec![0.0; N_CELLS];
-        let mut rhs_x = vec![0.0; N_CELLS];
-        let mut rhs_y = vec![0.0; N_CELLS];
-        let mut rhs_z = vec![0.0; N_CELLS];
+        let diag_slot = diag_slots(N_CELLS);
+        let [mut values, mut rhs_x, mut rhs_y, mut rhs_z] =
+            std::array::from_fn(|_| vec![0.0; N_CELLS]);
         assemble_momentum_dirichlet_boundary__first_order_upwind(
             0..m,
             &owners,
@@ -562,68 +709,37 @@ proptest! {
             &mut rhs_y,
             &mut rhs_z,
         );
-        let mut expected_values = vec![0.0; N_CELLS];
-        let mut expected_x = vec![0.0; N_CELLS];
-        let mut expected_y = vec![0.0; N_CELLS];
-        let mut expected_z = vec![0.0; N_CELLS];
+        let [mut expected_values, mut expected_x, mut expected_y, mut expected_z] =
+            std::array::from_fn(|_| vec![0.0; N_CELLS]);
         for (face, &owner) in owners.iter().enumerate() {
-            let (positive, negative) = upwind_split(flux[face]);
+            let (positive, negative) = split_flux(flux[face], true);
             let g = conductance[face];
             expected_values[owner] += g + positive;
-            expected_x[owner] += (g - negative) * boundary_x[face];
-            expected_y[owner] += (g - negative) * boundary_y[face];
-            expected_z[owner] += (g - negative) * boundary_z[face];
+            let coefficient = g - negative;
+            for (expected_rhs, boundary) in [
+                (&mut expected_x, &boundary_x),
+                (&mut expected_y, &boundary_y),
+                (&mut expected_z, &boundary_z),
+            ] {
+                expected_rhs[owner] += coefficient * boundary[face];
+            }
         }
-        for (actual, expected) in values.iter().zip(&expected_values) {
-            close(*actual, *expected, 1e-12, "momentum dirichlet values")?;
-        }
-        for (actual, expected) in rhs_x.iter().zip(&expected_x) {
-            close(*actual, *expected, 1e-12, "momentum dirichlet rhs_x")?;
-        }
-        for (actual, expected) in rhs_y.iter().zip(&expected_y) {
-            close(*actual, *expected, 1e-12, "momentum dirichlet rhs_y")?;
-        }
-        for (actual, expected) in rhs_z.iter().zip(&expected_z) {
-            close(*actual, *expected, 1e-12, "momentum dirichlet rhs_z")?;
-        }
+        all_close(&values, &expected_values, 1e-12, "momentum dirichlet values")?;
+        all_close(&rhs_x, &expected_x, 1e-12, "momentum dirichlet rhs_x")?;
+        all_close(&rhs_y, &expected_y, 1e-12, "momentum dirichlet rhs_y")?;
+        all_close(&rhs_z, &expected_z, 1e-12, "momentum dirichlet rhs_z")?;
     }
 
     #[test]
     fn relax_momentum_matches_under_relaxation_formula(
-        case in (1usize..=6).prop_flat_map(|n| (
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(nonneg_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            (25i64..=100).prop_map(|value| value as f64 / 100.0),
-        )),
+        (small_vectors, volume, alpha) in relax_momentum_case(),
     ) {
-        let (diag, volume, grad_x, grad_y, grad_z, ux, uy, uz, alpha) = case;
+        let [diag, grad_x, grad_y, grad_z, ux, uy, uz] = fixed::<7>(small_vectors);
         let n = diag.len();
-        let diag_slot: Vec<usize> = (0..n).collect();
-        let mut values = diag.clone();
-        let mut rhs_x = ux.clone();
-        let mut rhs_y = uy.clone();
-        let mut rhs_z = uz.clone();
-        relax_momentum(
-            0..n,
-            &diag_slot,
-            &volume,
-            &grad_x,
-            &grad_y,
-            &grad_z,
-            &ux,
-            &uy,
-            &uz,
+        let (values, rhs_x, rhs_y, rhs_z) = run_relax_momentum(
+            &diag,
+            &[&volume, &grad_x, &grad_y, &grad_z, &ux, &uy, &uz],
             alpha,
-            &mut values,
-            &mut rhs_x,
-            &mut rhs_y,
-            &mut rhs_z,
         );
         let factor = (1.0 - alpha) / alpha;
         for cell in 0..n {
@@ -645,33 +761,11 @@ proptest! {
 
     #[test]
     fn rhie_chow_flux_and_mass_correction_match_reference(
-        (
-            (pairs, face_weight, area_x, area_y, area_z, d_face, g_pressure, density),
-            (pressure, grad_x, grad_y, grad_z, ux, uy, uz),
-            correction,
-        ) in (
-            (1usize..=8).prop_flat_map(|m| (
-                prop::collection::vec((0usize..N_CELLS, 0usize..N_CELLS), m),
-                prop::collection::vec(unit_f64(), m),
-                prop::collection::vec(small_f64(), m),
-                prop::collection::vec(small_f64(), m),
-                prop::collection::vec(small_f64(), m),
-                prop::collection::vec(small_f64(), m),
-                prop::collection::vec(small_f64(), m),
-                small_f64(),
-            )),
-            (
-                prop::collection::vec(small_f64(), N_CELLS),
-                prop::collection::vec(small_f64(), N_CELLS),
-                prop::collection::vec(small_f64(), N_CELLS),
-                prop::collection::vec(small_f64(), N_CELLS),
-                prop::collection::vec(small_f64(), N_CELLS),
-                prop::collection::vec(small_f64(), N_CELLS),
-                prop::collection::vec(small_f64(), N_CELLS),
-            ),
-            prop::collection::vec(small_f64(), N_CELLS),
-        ),
+        (pairs, face_weight, face_vectors, density, cell_vectors) in rhie_chow_case(),
     ) {
+        let [area_x, area_y, area_z, d_face, g_pressure] = fixed::<5>(face_vectors);
+        let [pressure, grad_x, grad_y, grad_z, ux, uy, uz, correction] =
+            fixed::<8>(cell_vectors);
         let m = pairs.len();
         let (owners, neighbours) = owners_and_neighbours(&pairs);
         let mut flux = vec![0.0; m];
@@ -700,17 +794,17 @@ proptest! {
         for (face, &(owner, neighbour)) in pairs.iter().enumerate() {
             let w = face_weight[face];
             let other = 1.0 - w;
-            let ubx = w * ux[owner] + other * ux[neighbour];
-            let uby = w * uy[owner] + other * uy[neighbour];
-            let ubz = w * uz[owner] + other * uz[neighbour];
-            let gpx = w * grad_x[owner] + other * grad_x[neighbour];
-            let gpy = w * grad_y[owner] + other * grad_y[neighbour];
-            let gpz = w * grad_z[owner] + other * grad_z[neighbour];
-            let conv = density * (ubx * area_x[face] + uby * area_y[face] + ubz * area_z[face]);
+            let average = |a: f64, b: f64| w * a + other * b;
+            let conv = density
+                * (average(ux[owner], ux[neighbour]) * area_x[face]
+                    + average(uy[owner], uy[neighbour]) * area_y[face]
+                    + average(uz[owner], uz[neighbour]) * area_z[face]);
             let pressure_term = g_pressure[face] * (pressure[neighbour] - pressure[owner]);
             let gradient_term = density
                 * d_face[face]
-                * (gpx * area_x[face] + gpy * area_y[face] + gpz * area_z[face]);
+                * (average(grad_x[owner], grad_x[neighbour]) * area_x[face]
+                    + average(grad_y[owner], grad_y[neighbour]) * area_y[face]
+                    + average(grad_z[owner], grad_z[neighbour]) * area_z[face]);
             expected[face] = conv - pressure_term + gradient_term;
             expected_no_pressure_jump[face] = conv + gradient_term;
             close(flux[face], expected[face], 1e-10, "rhie_chow flux")?;
@@ -719,134 +813,95 @@ proptest! {
         correct_mass_flux_internal_faces(
             0..m,
             &owners,
-            &neighbours,
             &g_pressure,
             &correction,
             &mut corrected,
+            &neighbours,
         );
+        let mut expected_corrected = vec![0.0; m];
         for (face, &(owner, neighbour)) in pairs.iter().enumerate() {
-            let expected_corrected =
+            expected_corrected[face] =
                 flux[face] - g_pressure[face] * (correction[neighbour] - correction[owner]);
-            close(
-                corrected[face],
-                expected_corrected,
-                1e-10,
-                "mass flux correction",
-            )?;
         }
+        all_close(
+            &corrected,
+            &expected_corrected,
+            1e-10,
+            "mass flux correction",
+        )?;
         let negative_pressure: Vec<f64> = pressure.iter().map(|&value| -value).collect();
         let mut cancelled = flux.clone();
         correct_mass_flux_internal_faces(
             0..m,
             &owners,
-            &neighbours,
             &g_pressure,
             &negative_pressure,
             &mut cancelled,
+            &neighbours,
         );
-        for face in 0..m {
-            close(
-                cancelled[face],
-                expected_no_pressure_jump[face],
-                1e-10,
-                "pressure correction cancels pressure jump",
-            )?;
-        }
+        all_close(
+            &cancelled,
+            &expected_no_pressure_jump,
+            1e-10,
+            "pressure correction cancels pressure jump",
+        )?;
     }
 
     #[test]
-    fn correct_cell_velocity_matches_reference(
-        case in (1usize..=6).prop_flat_map(|n| (
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-        )),
-    ) {
-        let (d_momentum, grad_x, grad_y, grad_z, ux, uy, uz) = case;
+    fn correct_cell_velocity_matches_reference(vectors in correct_cell_velocity_case()) {
+        let [d_momentum, grad_x, grad_y, grad_z, ux, uy, uz] = fixed::<7>(vectors);
         let n = d_momentum.len();
-        let mut corrected_x = ux.clone();
-        let mut corrected_y = uy.clone();
-        let mut corrected_z = uz.clone();
-        correct_cell_velocity(
-            0..n,
-            &d_momentum,
-            &grad_x,
-            &grad_y,
-            &grad_z,
-            &mut corrected_x,
-            &mut corrected_y,
-            &mut corrected_z,
-        );
+        let (corrected_x, corrected_y, corrected_z) = run_correct_cell_velocity(&[
+            &d_momentum, &grad_x, &grad_y, &grad_z, &ux, &uy, &uz,
+        ]);
+        let mut expected_x = vec![0.0; n];
+        let mut expected_y = vec![0.0; n];
+        let mut expected_z = vec![0.0; n];
         for cell in 0..n {
-            let expected_x = ux[cell] - d_momentum[cell] * grad_x[cell];
-            let expected_y = uy[cell] - d_momentum[cell] * grad_y[cell];
-            let expected_z = uz[cell] - d_momentum[cell] * grad_z[cell];
-            close(corrected_x[cell], expected_x, 1e-12, "correct velocity x")?;
-            close(corrected_y[cell], expected_y, 1e-12, "correct velocity y")?;
-            close(corrected_z[cell], expected_z, 1e-12, "correct velocity z")?;
+            expected_x[cell] = ux[cell] - d_momentum[cell] * grad_x[cell];
+            expected_y[cell] = uy[cell] - d_momentum[cell] * grad_y[cell];
+            expected_z[cell] = uz[cell] - d_momentum[cell] * grad_z[cell];
         }
+        all_close(&corrected_x, &expected_x, 1e-12, "correct velocity x")?;
+        all_close(&corrected_y, &expected_y, 1e-12, "correct velocity y")?;
+        all_close(&corrected_z, &expected_z, 1e-12, "correct velocity z")?;
     }
 
     #[test]
     fn wls_gradient_kernel_matches_reference_and_annihilates_constants(
-        (row_offsets, col_indices, coeff_x, coeff_y, coeff_z, phi) in wls_case(),
-        constant in small_f64(),
+        (row_offsets, col_indices, (coeff_x, coeff_y, coeff_z), phi) in wls_case(),
+        constant in value_strategy(ValueKind::Small),
     ) {
-        let mut grad_x = vec![0.0; N_CELLS];
-        let mut grad_y = vec![0.0; N_CELLS];
-        let mut grad_z = vec![0.0; N_CELLS];
-        wls_gradient(
-            0..N_CELLS,
+        let (grad_x, grad_y, grad_z) = run_wls_gradient(
             &row_offsets,
             &col_indices,
-            &coeff_x,
-            &coeff_y,
-            &coeff_z,
-            &phi,
-            &mut grad_x,
-            &mut grad_y,
-            &mut grad_z,
+            &[&coeff_x, &coeff_y, &coeff_z, &phi],
         );
+        let mut expected_x = vec![0.0; N_CELLS];
+        let mut expected_y = vec![0.0; N_CELLS];
+        let mut expected_z = vec![0.0; N_CELLS];
         for cell in 0..N_CELLS {
             let start = row_offsets[cell];
             let end = row_offsets[cell + 1];
-            let mut expected_x = 0.0;
-            let mut expected_y = 0.0;
-            let mut expected_z = 0.0;
             for k in start..end {
                 let delta = phi[col_indices[k]] - phi[cell];
-                expected_x += coeff_x[k] * delta;
-                expected_y += coeff_y[k] * delta;
-                expected_z += coeff_z[k] * delta;
+                expected_x[cell] += coeff_x[k] * delta;
+                expected_y[cell] += coeff_y[k] * delta;
+                expected_z[cell] += coeff_z[k] * delta;
             }
-            close(grad_x[cell], expected_x, 1e-12, "wls gradient x")?;
-            close(grad_y[cell], expected_y, 1e-12, "wls gradient y")?;
-            close(grad_z[cell], expected_z, 1e-12, "wls gradient z")?;
         }
+        all_close(&grad_x, &expected_x, 1e-12, "wls gradient x")?;
+        all_close(&grad_y, &expected_y, 1e-12, "wls gradient y")?;
+        all_close(&grad_z, &expected_z, 1e-12, "wls gradient z")?;
         let constant_phi = vec![constant; N_CELLS];
-        let mut zero_x = vec![0.0; N_CELLS];
-        let mut zero_y = vec![0.0; N_CELLS];
-        let mut zero_z = vec![0.0; N_CELLS];
-        wls_gradient(
-            0..N_CELLS,
+        let (zero_x, zero_y, zero_z) = run_wls_gradient(
             &row_offsets,
             &col_indices,
-            &coeff_x,
-            &coeff_y,
-            &coeff_z,
-            &constant_phi,
-            &mut zero_x,
-            &mut zero_y,
-            &mut zero_z,
+            &[&coeff_x, &coeff_y, &coeff_z, &constant_phi],
         );
-        for cell in 0..N_CELLS {
-            close(zero_x[cell], 0.0, 1e-12, "constant wls x")?;
-            close(zero_y[cell], 0.0, 1e-12, "constant wls y")?;
-            close(zero_z[cell], 0.0, 1e-12, "constant wls z")?;
-        }
+        let zeros = vec![0.0; N_CELLS];
+        all_close(&zero_x, &zeros, 1e-12, "constant wls x")?;
+        all_close(&zero_y, &zeros, 1e-12, "constant wls y")?;
+        all_close(&zero_z, &zeros, 1e-12, "constant wls z")?;
     }
 }

@@ -204,61 +204,40 @@ pub fn sample_model() -> PdeModel {
     model_with_parts("laplace3d", laplace_residual(FieldId::new(0)))
 }
 
+macro_rules! boundary_block {
+    ($region:literal, $kind:literal, $field:literal, $value:literal) => {
+        concat!(
+            "[boundaries.",
+            $region,
+            "]\nkind = \"",
+            $kind,
+            "\"\n\n[boundaries.",
+            $region,
+            ".values]\n",
+            $field,
+            " = ",
+            $value,
+            "\n\n"
+        )
+    };
+}
+
 /// Standard left/right Dirichlet plus catch-all Neumann boundaries.
-pub const STANDARD_BOUNDARIES: &str = r#"[boundaries.left]
-kind = "dirichlet"
-
-[boundaries.left.values]
-U = 1.0
-
-[boundaries.right]
-kind = "dirichlet"
-
-[boundaries.right.values]
-U = 0.0
-
-[boundaries.other]
-kind = "neumann"
-
-[boundaries.other.values]
-U = 0.0"#;
+pub const STANDARD_BOUNDARIES: &str = concat!(
+    boundary_block!("left", "dirichlet", "U", "1.0"),
+    boundary_block!("right", "dirichlet", "U", "0.0"),
+    boundary_block!("other", "neumann", "U", "0.0"),
+);
 
 /// Explicit boundary conditions for all six cube regions.
-pub const SIX_REGIONS_BOUNDARIES: &str = r#"[boundaries.left]
-kind = "dirichlet"
-
-[boundaries.left.values]
-U = 1.0
-
-[boundaries.right]
-kind = "dirichlet"
-
-[boundaries.right.values]
-U = 0.0
-
-[boundaries.bottom]
-kind = "neumann"
-
-[boundaries.bottom.values]
-U = 0.0
-
-[boundaries.top]
-kind = "neumann"
-
-[boundaries.top.values]
-U = 0.0
-
-[boundaries.back]
-kind = "neumann"
-
-[boundaries.back.values]
-U = 0.0
-
-[boundaries.front]
-kind = "neumann"
-
-[boundaries.front.values]
-U = 0.0"#;
+pub const SIX_REGIONS_BOUNDARIES: &str = concat!(
+    boundary_block!("left", "dirichlet", "U", "1.0"),
+    boundary_block!("right", "dirichlet", "U", "0.0"),
+    boundary_block!("bottom", "neumann", "U", "0.0"),
+    boundary_block!("top", "neumann", "U", "0.0"),
+    boundary_block!("back", "neumann", "U", "0.0"),
+    boundary_block!("front", "neumann", "U", "0.0"),
+);
 
 /// Default PCG solver block with tolerance 1e-12 and 1000 iterations.
 pub const DEFAULT_SOLVER_BLOCK: &str = r#"[solver.scalar]
@@ -275,23 +254,25 @@ max_iterations = 1000
 relaxation = 1.0"#;
 
 /// Standard boundaries for the advection-diffusion duct case.
-pub const ADVECTION_BOUNDARIES: &str = r#"[boundaries.left]
-kind = "dirichlet"
+pub const ADVECTION_BOUNDARIES: &str = concat!(
+    boundary_block!("left", "dirichlet", "T", "0.0"),
+    boundary_block!("right", "dirichlet", "T", "1.0"),
+    boundary_block!("other", "neumann", "T", "0.0"),
+);
 
-[boundaries.left.values]
-T = 0.0
+/// Advection boundaries with flow from left (value 1) to right.
+pub const UNIFORM_FLOW_BOUNDARIES: &str = concat!(
+    boundary_block!("left", "dirichlet", "T", "1.0"),
+    boundary_block!("right", "neumann", "T", "0.0"),
+    boundary_block!("other", "neumann", "T", "0.0"),
+);
 
-[boundaries.right]
-kind = "dirichlet"
-
-[boundaries.right.values]
-T = 1.0
-
-[boundaries.other]
-kind = "neumann"
-
-[boundaries.other.values]
-T = 0.0"#;
+/// Advection boundaries with flow from right (value 1) to left.
+pub const REVERSED_BOUNDARIES: &str = concat!(
+    boundary_block!("right", "dirichlet", "T", "1.0"),
+    boundary_block!("left", "neumann", "T", "0.0"),
+    boundary_block!("other", "neumann", "T", "0.0"),
+);
 
 /// Build a CaseConfig TOML document without duplicating section templates.
 pub fn case_config_text(

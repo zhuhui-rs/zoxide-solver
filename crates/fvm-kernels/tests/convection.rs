@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use fvm_kernels::{
     assemble_convection_boundary_faces__central,
     assemble_convection_boundary_faces__first_order_upwind,
@@ -9,6 +7,9 @@ use fvm_kernels::{
     assemble_convection_neumann_boundary_faces__first_order_upwind, mass_flux_boundary_faces,
     mass_flux_internal_faces,
 };
+
+mod common;
+use common::{BoundaryKernel, InternalKernel, NeumannKernel};
 
 const OWNER: [usize; 2] = [0, 1];
 const NEIGHBOUR: [usize; 2] = [1, 2];
@@ -21,11 +22,6 @@ const BOUNDARY_OWNER: [usize; 2] = [0, 1];
 const BOUNDARY_PHI: [f64; 2] = [2.0, -3.0];
 const BOUNDARY_VALUE: [f64; 2] = [5.0, 7.0];
 const BOUNDARY_DIAG_SLOT: [usize; 2] = [0, 3];
-
-type InternalKernel =
-    fn(Range<usize>, &[usize], &[usize], &[f64], &[usize], &[usize], &[usize], &mut [f64]);
-type BoundaryKernel = fn(Range<usize>, &[usize], &[f64], &[f64], &[usize], &mut [f64], &mut [f64]);
-type NeumannKernel = fn(Range<usize>, &[usize], &[f64], &[usize], &mut [f64]);
 
 fn run_internal(kernel: InternalKernel) -> [f64; 7] {
     let mut values = [0.0; 7];
