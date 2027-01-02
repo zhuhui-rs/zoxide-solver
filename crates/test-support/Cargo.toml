@@ -11,5 +11,6 @@ workspace = true
 linalg = { path = "../linalg" }
 mesh-core.workspace = true
 mesh-gen.workspace = true
+mesh-toml.workspace = true
 pde-model.workspace = true
 solver = { path = "../solver" }

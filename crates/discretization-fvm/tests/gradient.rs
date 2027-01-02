@@ -3,17 +3,6 @@ use mesh_core::MeshData;
 use mesh_gen::{generate_hex_box, HexParams};
 use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
 
-fn box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
-    let params = HexParams {
-        origin: [0.0; 3],
-        lengths: [1.0; 3],
-        cells,
-    };
-    let mesh = generate_hex_box(&params).expect("mesh generation");
-    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
-    MeshGeometryBuilder::build(topology).expect("valid geometry")
-}
-
 /// Apply an orientation-preserving affine shear to all nodes.
 fn sheared_box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
     let params = HexParams {
@@ -78,7 +67,7 @@ fn assert_gradient_matches(
 
 #[test]
 fn wls_geometry_structure_matches_internal_face_adjacency() {
-    let geometry = box_geometry([3, 2, 2]);
+    let geometry = test_support::box_geometry([3, 2, 2]);
     let wls = WlsGradientGeometry::build(&geometry).expect("WLS geometry");
     let n_cells = geometry.topology.n_cells;
     let n_internal = geometry.topology.n_internal_faces;
@@ -100,7 +89,7 @@ fn wls_geometry_structure_matches_internal_face_adjacency() {
 fn wls_gradient_reproduces_linear_field_on_orthogonal_meshes() {
     let expected = [2.0, -0.5, 1.25];
     for cells in [[3, 3, 3], [4, 2, 3]] {
-        let geometry = box_geometry(cells);
+        let geometry = test_support::box_geometry(cells);
         let wls = WlsGradientGeometry::build(&geometry).expect("WLS geometry");
         assert_gradient_matches(&geometry, &wls, expected);
     }
@@ -115,7 +104,7 @@ fn wls_gradient_reproduces_linear_field_on_sheared_mesh() {
 
 #[test]
 fn wls_gradient_rejects_field_length_mismatch() {
-    let geometry = box_geometry([2, 2, 2]);
+    let geometry = test_support::box_geometry([2, 2, 2]);
     let wls = WlsGradientGeometry::build(&geometry).expect("WLS geometry");
     let short = vec![0.0; wls.n_cells - 1];
     let err: GradientError = wls
@@ -127,7 +116,7 @@ fn wls_gradient_rejects_field_length_mismatch() {
 #[test]
 fn wls_geometry_rejects_singular_stencils() {
     for cells in [[1, 1, 1], [3, 1, 1]] {
-        let geometry = box_geometry(cells);
+        let geometry = test_support::box_geometry(cells);
         let err = WlsGradientGeometry::build(&geometry).expect_err("singular stencils must fail");
         test_support::assert_error_contains!(err, "singular");
     }
@@ -165,7 +154,7 @@ fn wls_gradient_quadratic_error_converges_first_order_on_orthogonal_and_sheared_
     let mut orth_errors = Vec::new();
     let mut sheared_errors = Vec::new();
     for cells in cells_list {
-        let orth = box_geometry(cells);
+        let orth = test_support::box_geometry(cells);
         let orth_wls = WlsGradientGeometry::build(&orth).expect("WLS geometry");
         let sheared = sheared_box_geometry(cells);
         let sheared_wls = WlsGradientGeometry::build(&sheared).expect("WLS geometry");
@@ -193,7 +182,7 @@ fn wls_gradient_quadratic_error_converges_first_order_on_orthogonal_and_sheared_
 fn wls_gradient_supports_rank_two_single_layer_meshes() {
     // One-cell-thick extruded 2D meshes have coplanar neighbour vectors; the
     // in-plane gradient is well defined and the out-of-plane component is 0.
-    let geometry = box_geometry([4, 4, 1]);
+    let geometry = test_support::box_geometry([4, 4, 1]);
     let wls = WlsGradientGeometry::build(&geometry).expect("rank-2 WLS geometry");
     assert_gradient_matches(&geometry, &wls, [2.0, -0.5, 0.0]);
 

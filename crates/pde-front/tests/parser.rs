@@ -1,8 +1,9 @@
 use pde_front::{parse_pde_str, parse_pde_tokens, PdeError};
-use pde_model::{
-    BinaryOp, Equation, FieldDecl, FieldId, FieldKind, OperatorId, ParamId, PdeExpr, PdeModel,
-};
+use pde_model::{BinaryOp, Equation, FieldId, OperatorId, ParamId, PdeExpr};
 use proc_macro2::TokenStream;
+
+mod common;
+use common::expect_parse_error;
 
 const LAPLACE: &str = r#"
 name = "laplace3d";
@@ -258,75 +259,12 @@ fn error_exposes_message_display_span_and_std_error() {
     assert_std_error::<PdeError>();
 }
 
-const ADVECTION: &str = r#"
-name = "advection_diffusion";
-dimension = 3;
-fields {
-    T: Scalar,
-    Ux: Scalar,
-    Uy: Scalar,
-    Uz: Scalar,
-}
-vectors {
-    U = (Ux, Uy, Uz),
-}
-parameters {
-}
-equation {
-    div(T, U) - 0.1 * laplacian(T) = 0;
-}
-"#;
-
-fn expected_advection() -> PdeModel {
-    let field = |id: u32, name: &str| FieldDecl {
-        id: FieldId::new(id),
-        name: name.to_owned(),
-        kind: FieldKind::Scalar,
-    };
-    PdeModel::new(
-        "advection_diffusion",
-        3,
-        vec![
-            field(0, "T"),
-            field(1, "Ux"),
-            field(2, "Uy"),
-            field(3, "Uz"),
-        ],
-        vec![pde_model::VectorDecl {
-            id: pde_model::VectorId::new(0),
-            name: "U".to_owned(),
-            components: vec![FieldId::new(1), FieldId::new(2), FieldId::new(3)],
-        }],
-        vec![],
-        vec![Equation::new(PdeExpr::Binary(
-            BinaryOp::Sub,
-            Box::new(PdeExpr::Binary(
-                BinaryOp::Sub,
-                Box::new(PdeExpr::Call(
-                    OperatorId::Div,
-                    vec![
-                        PdeExpr::FieldRef(FieldId::new(0)),
-                        PdeExpr::VectorRef(pde_model::VectorId::new(0)),
-                    ],
-                )),
-                Box::new(PdeExpr::Binary(
-                    BinaryOp::Mul,
-                    Box::new(PdeExpr::Const(0.1)),
-                    Box::new(PdeExpr::Call(
-                        OperatorId::Laplacian,
-                        vec![PdeExpr::FieldRef(FieldId::new(0))],
-                    )),
-                )),
-            )),
-            Box::new(PdeExpr::Const(0.0)),
-        ))],
-    )
-}
+const ADVECTION: &str = include_str!("fixtures/advection.pde");
 
 #[test]
 fn parses_vectors_block_and_div_expression() {
     let model = parse_pde_str(ADVECTION).expect("valid advection model");
-    assert_eq!(model, expected_advection());
+    assert_eq!(model, test_support::advection_model());
     assert_eq!(model.schema_version, 2);
 }
 
@@ -377,16 +315,6 @@ equation {
         Box::new(PdeExpr::Const(0.0)),
     );
     assert_eq!(model.equations, vec![Equation::new(expected)]);
-}
-
-fn expect_parse_error(input: &str, needle: &str) {
-    let err = parse_pde_str(input).expect_err("model must be rejected");
-    let message = err.message().to_ascii_lowercase();
-    assert!(
-        message.contains(&needle.to_ascii_lowercase()),
-        "message: {}",
-        err.message()
-    );
 }
 
 #[test]

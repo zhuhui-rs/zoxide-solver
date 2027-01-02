@@ -228,6 +228,7 @@ dependencies = [
  "linalg",
  "mesh-core",
  "mesh-gen",
+ "mesh-toml",
  "pde-model",
  "solver",
 ]
@@ -313,6 +314,7 @@ dependencies = [
  "mesh-gen",
  "mesh-toml",
  "pde-dsl",
+ "test-support",
  "zoxide-laplace",
 ]
 

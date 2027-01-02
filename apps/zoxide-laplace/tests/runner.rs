@@ -174,36 +174,12 @@ fn vtk_writer_reproduces_expected_ascii_and_rejects_length_mismatch() {
 fn cli_binary_runs_case_and_reports_usage_on_bad_arguments() {
     let dir = unique_temp_dir("cli");
     let case_path = write_case(&dir, &valid_case_text(DEFAULT_SOLVER));
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_zoxide-laplace"))
-        .arg(&case_path)
-        .output()
-        .expect("run binary");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = test_support::run_cli_with_case(env!("CARGO_BIN_EXE_zoxide-laplace"), &case_path);
     assert!(stdout.contains("cells: 8"), "stdout: {stdout}");
     assert!(stdout.contains("iterations:"), "stdout: {stdout}");
     assert!(stdout.contains("residual[0]"), "stdout: {stdout}");
     assert!(stdout.contains("vtk:"), "stdout: {stdout}");
 
-    let bad = std::process::Command::new(env!("CARGO_BIN_EXE_zoxide-laplace"))
-        .output()
-        .expect("run binary");
-    assert!(!bad.status.success());
-    assert!(String::from_utf8_lossy(&bad.stderr)
-        .to_lowercase()
-        .contains("usage"));
-
-    let extra = std::process::Command::new(env!("CARGO_BIN_EXE_zoxide-laplace"))
-        .args([&case_path, &case_path])
-        .output()
-        .expect("run binary");
-    assert!(!extra.status.success());
-    assert!(String::from_utf8_lossy(&extra.stderr)
-        .to_lowercase()
-        .contains("usage"));
+    test_support::assert_cli_usage_errors(env!("CARGO_BIN_EXE_zoxide-laplace"), &case_path);
     fs::remove_dir_all(&dir).expect("cleanup");
 }
