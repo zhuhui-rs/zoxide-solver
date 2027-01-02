@@ -161,6 +161,7 @@ name = "fvm-kernels"
 version = "0.1.0"
 dependencies = [
  "kernel-macros",
+ "proptest",
 ]
 
 [[package]]

@@ -9,3 +9,6 @@ workspace = true
 
 [dependencies]
 kernel-macros = { path = "../kernel-macros" }
+
+[dev-dependencies]
+proptest = "1.12.0"
