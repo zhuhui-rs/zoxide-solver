@@ -203,9 +203,10 @@ These are explicit limitations recorded in the architecture document:
 6. Convection scope: the discretization layer uses first-order upwind only
    (`Central` is registered in the DSL but not wired); `[flow]` provides a
    constant velocity only (no spatial/analytic/file given fields).
-7. Expression/lowering subset: no unary minus; no `grad` operator yet; lowering
-   accepts a single equation, 3D, single scalar field; `vectors{}` is metadata
-   only (no `Vec3` storage).
+7. Expression/lowering subset: no unary minus; `grad`/`FieldTuple`/`Index`
+   are parsed and dumped, but the scalar discretization lowering still accepts
+   a single equation, 3D, single scalar field (NS lowering lands with S11);
+   `vectors{}` is metadata only (no `Vec3` storage).
 8. Preconditioners: PCG and BiCGStab use built-in Jacobi preconditioning only.
 
 ## Roadmap
