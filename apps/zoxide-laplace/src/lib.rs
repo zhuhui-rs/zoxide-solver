@@ -7,7 +7,7 @@ use solver::binding::resolve_problem;
 use solver::case_config::parse_case_config_file;
 use solver::context::{Field, SolverContext};
 use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator};
-use solver::steady::SteadySolution;
+use solver::steady::{SteadyLinearSolve, SteadySolution};
 
 pub mod vtk;
 
@@ -79,9 +79,14 @@ pub fn run_case(
         solver::case_config::SolverMethod::Pcg => "pcg",
         solver::case_config::SolverMethod::Bicgstab => "bicgstab",
     };
-    let solution = context
-        .solve_steady()
-        .map_err(|err| LaplacianRunError::new(format!("solve: {}", err.message())))?;
+    let solution = {
+        let view = context
+            .linear_problem()
+            .map_err(|err| LaplacianRunError::new(format!("solve: {}", err.message())))?;
+        SteadyLinearSolve
+            .solve(&view)
+            .map_err(|err| LaplacianRunError::new(format!("solve: {}", err.message())))?
+    };
     if !solution.converged {
         return Err(LaplacianRunError::new(format!(
             "linear solver {method_name} did not converge after {} iterations (residual {:.3e})",

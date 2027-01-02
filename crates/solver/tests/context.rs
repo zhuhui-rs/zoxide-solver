@@ -4,6 +4,7 @@ use linalg::{BlockCsrMatrix, BlockCsrPattern};
 use pde_model::FieldId;
 use solver::case_config::{SolverConfig, SolverMethod};
 use solver::context::{ContextError, Field, SolverContext};
+use solver::steady::SteadyLinearSolve;
 
 fn config() -> SolverConfig {
     SolverConfig {
@@ -41,7 +42,10 @@ fn context_owns_fields_and_matrix_and_solves_steady_system() {
     context
         .set_linear_system(single_cell_matrix(), vec![2.0], config())
         .expect("valid linear system");
-    let result = context.solve_steady().expect("solve must succeed");
+    let view = context
+        .linear_problem()
+        .expect("linear problem must succeed");
+    let result = SteadyLinearSolve.solve(&view).expect("solve must succeed");
     assert!(result.converged);
     assert!((result.values[0] - 0.5).abs() < 1e-12);
 }
@@ -75,14 +79,14 @@ fn context_rejects_invalid_field_and_linear_system_shapes() {
 fn context_reports_missing_linear_system_or_solver_config() {
     let mut context = SolverContext::new(test_support::cube_geometry(1));
     let err = context
-        .solve_steady()
+        .linear_problem()
         .expect_err("missing system must fail");
     test_support::assert_error_contains!(err, "linear system");
 
     context.matrix = Some(single_cell_matrix());
     context.rhs = vec![2.0];
     let err = context
-        .solve_steady()
+        .linear_problem()
         .expect_err("missing solver config must fail");
     test_support::assert_error_contains!(err, "solver");
 }

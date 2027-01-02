@@ -7,7 +7,7 @@ use pde_model::FieldId;
 
 use crate::case_config::SolverConfig;
 use crate::mesh::ValidatedGeometry;
-use crate::steady::{SolveError, SteadyLinearSolve, SteadySolution};
+use crate::steady::SteadyLinearProblem;
 
 /// Cell-centered scalar field stored in the solver context.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,15 +103,45 @@ impl SolverContext {
         Ok(())
     }
 
-    /// Solve the installed steady linear system with SteadyLinearSolve.
-    pub fn solve_steady(&mut self) -> Result<SteadySolution, SolveError> {
+    /// Borrow the installed linear system as a read-only problem view for
+    /// a solution strategy (the context owns data, not the solve orchestration).
+    pub fn linear_problem(&self) -> Result<ContextLinearProblem<'_>, ContextError> {
         let matrix = self
             .matrix
             .as_ref()
-            .ok_or_else(|| SolveError::new("SolverContext has no linear system installed"))?;
+            .ok_or_else(|| ContextError::new("SolverContext has no linear system installed"))?;
         let solver_config = self.solver_config.as_ref().ok_or_else(|| {
-            SolveError::new("SolverContext has no solver configuration installed")
+            ContextError::new("SolverContext has no solver configuration installed")
         })?;
-        SteadyLinearSolve.solve_linear(matrix, &self.rhs, solver_config)
+        Ok(ContextLinearProblem {
+            matrix,
+            rhs: &self.rhs,
+            solver_config,
+        })
+    }
+}
+
+/// Borrowed steady linear problem view over a SolverContext.
+///
+/// The strategy borrows this view; SolverContext does not own solve
+/// orchestration.
+#[derive(Debug, Clone, Copy)]
+pub struct ContextLinearProblem<'a> {
+    matrix: &'a BlockCsrMatrix,
+    rhs: &'a [f64],
+    solver_config: &'a SolverConfig,
+}
+
+impl<'a> SteadyLinearProblem for ContextLinearProblem<'a> {
+    fn matrix(&self) -> &BlockCsrMatrix {
+        self.matrix
+    }
+
+    fn rhs(&self) -> &[f64] {
+        self.rhs
+    }
+
+    fn solver_config(&self) -> &SolverConfig {
+        self.solver_config
     }
 }

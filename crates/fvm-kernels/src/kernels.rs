@@ -215,3 +215,131 @@ fn wls_gradient(
         grad_z[c] = gz;
     }
 }
+
+#[kernel]
+fn assemble_momentum_dirichlet_boundary<S: Interp>(
+    owner: &FaceField<usize>,
+    conductance: &FaceField<f64>,
+    phi: &FaceField<f64>,
+    boundary_x: &FaceField<f64>,
+    boundary_y: &FaceField<f64>,
+    boundary_z: &FaceField<f64>,
+    diag_slot: &CellField<usize>,
+    values: &mut Matrix<f64>,
+    rhs_x: &mut CellField<f64>,
+    rhs_y: &mut CellField<f64>,
+    rhs_z: &mut CellField<f64>,
+) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        let g: f64 = conductance[f];
+        let p: f64 = phi[f];
+        let fp: f64 = S::face_value(p, p, 0.0);
+        let fn_: f64 = S::face_value(p, 0.0, p);
+        values[diag_slot[o]] += g + fp;
+        rhs_x[o] += (g - fn_) * boundary_x[f];
+        rhs_y[o] += (g - fn_) * boundary_y[f];
+        rhs_z[o] += (g - fn_) * boundary_z[f];
+    }
+}
+
+#[kernel]
+fn relax_momentum(
+    diag_slot: &CellField<usize>,
+    volume: &CellField<f64>,
+    grad_p_x: &CellField<f64>,
+    grad_p_y: &CellField<f64>,
+    grad_p_z: &CellField<f64>,
+    ux: &CellField<f64>,
+    uy: &CellField<f64>,
+    uz: &CellField<f64>,
+    alpha: f64,
+    values: &mut Matrix<f64>,
+    rhs_x: &mut CellField<f64>,
+    rhs_y: &mut CellField<f64>,
+    rhs_z: &mut CellField<f64>,
+) {
+    for c in cells() {
+        let slot: usize = diag_slot[c];
+        let diag: f64 = values[slot];
+        let factor: f64 = (1.0 - alpha) / alpha;
+        values[slot] = diag / alpha;
+        rhs_x[c] = rhs_x[c] - volume[c] * grad_p_x[c] + factor * diag * ux[c];
+        rhs_y[c] = rhs_y[c] - volume[c] * grad_p_y[c] + factor * diag * uy[c];
+        rhs_z[c] = rhs_z[c] - volume[c] * grad_p_z[c] + factor * diag * uz[c];
+    }
+}
+
+#[kernel]
+fn rhie_chow_flux_internal_faces(
+    owner: &FaceField<usize>,
+    neighbour: &FaceField<usize>,
+    face_weight: &FaceField<f64>,
+    area_x: &FaceField<f64>,
+    area_y: &FaceField<f64>,
+    area_z: &FaceField<f64>,
+    d_face: &FaceField<f64>,
+    g_pressure: &FaceField<f64>,
+    density: f64,
+    pressure: &CellField<f64>,
+    grad_p_x: &CellField<f64>,
+    grad_p_y: &CellField<f64>,
+    grad_p_z: &CellField<f64>,
+    ux: &CellField<f64>,
+    uy: &CellField<f64>,
+    uz: &CellField<f64>,
+    flux: &mut FaceField<f64>,
+) {
+    for f in internal_faces() {
+        let o: usize = owner[f];
+        let n: usize = neighbour[f];
+        let w: f64 = face_weight[f];
+        let other: f64 = 1.0 - w;
+        let sx: f64 = area_x[f];
+        let sy: f64 = area_y[f];
+        let sz: f64 = area_z[f];
+        let ubx: f64 = w * ux[o] + other * ux[n];
+        let uby: f64 = w * uy[o] + other * uy[n];
+        let ubz: f64 = w * uz[o] + other * uz[n];
+        let gpx: f64 = w * grad_p_x[o] + other * grad_p_x[n];
+        let gpy: f64 = w * grad_p_y[o] + other * grad_p_y[n];
+        let gpz: f64 = w * grad_p_z[o] + other * grad_p_z[n];
+        let conv: f64 = density * (ubx * sx + uby * sy + ubz * sz);
+        let pressure_term: f64 = g_pressure[f] * (pressure[n] - pressure[o]);
+        let gradient_term: f64 = density * d_face[f] * (gpx * sx + gpy * sy + gpz * sz);
+        flux[f] = conv - pressure_term + gradient_term;
+    }
+}
+
+#[kernel]
+fn correct_mass_flux_internal_faces(
+    owner: &FaceField<usize>,
+    neighbour: &FaceField<usize>,
+    g_pressure: &FaceField<f64>,
+    pressure_correction: &CellField<f64>,
+    flux: &mut FaceField<f64>,
+) {
+    for f in internal_faces() {
+        let o: usize = owner[f];
+        let n: usize = neighbour[f];
+        flux[f] -= g_pressure[f] * (pressure_correction[n] - pressure_correction[o]);
+    }
+}
+
+#[kernel]
+fn correct_cell_velocity(
+    d_momentum: &CellField<f64>,
+    grad_p_x: &CellField<f64>,
+    grad_p_y: &CellField<f64>,
+    grad_p_z: &CellField<f64>,
+    ux: &mut CellField<f64>,
+    uy: &mut CellField<f64>,
+    uz: &mut CellField<f64>,
+) {
+    for c in cells() {
+        let d: f64 = d_momentum[c];
+        ux[c] -= d * grad_p_x[c];
+        uy[c] -= d * grad_p_y[c];
+        uz[c] -= d * grad_p_z[c];
+    }
+}

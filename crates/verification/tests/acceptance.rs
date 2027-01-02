@@ -158,6 +158,8 @@ fn unsupported_model_returns_structured_discretization_error() {
 struct IdentityDiscretization;
 
 impl Discretization for IdentityDiscretization {
+    type Output = DiscreteProblem;
+
     fn capabilities(&self) -> DiscretizationCapabilities {
         DiscretizationCapabilities {
             scalar: true,
@@ -189,7 +191,7 @@ impl Discretization for IdentityDiscretization {
     }
 }
 
-fn run_discretization<D: Discretization>(
+fn run_discretization<D: Discretization<Output = DiscreteProblem>>(
     discretization: &D,
     resolved: &ResolvedProblem,
 ) -> Result<DiscreteProblem, DiscretizationError> {
