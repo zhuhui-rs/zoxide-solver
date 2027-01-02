@@ -1,16 +1,9 @@
 use discretization_fvm::{GradientError, WlsGradientGeometry};
-use mesh_core::MeshData;
-use mesh_gen::{generate_hex_box, HexParams};
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
+use solver::mesh::ValidatedGeometry;
 
 /// Apply an orientation-preserving affine shear to all nodes.
 fn sheared_box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
-    let params = HexParams {
-        origin: [0.0; 3],
-        lengths: [1.0; 3],
-        cells,
-    };
-    let mut mesh: MeshData = generate_hex_box(&params).expect("mesh generation");
+    let mut mesh = test_support::hex_box_mesh(cells);
     for index in 0..mesh.nodes.x.len() {
         let x = mesh.nodes.x[index];
         let y = mesh.nodes.y[index];
@@ -18,8 +11,7 @@ fn sheared_box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
         mesh.nodes.x[index] = x + 0.4 * y + 0.2 * z;
         mesh.nodes.y[index] = y + 0.25 * z;
     }
-    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
-    MeshGeometryBuilder::build(topology).expect("valid geometry")
+    test_support::validated_geometry(mesh)
 }
 
 fn linear_field(geometry: &ValidatedGeometry, gradient: [f64; 3], offset: f64) -> Vec<f64> {

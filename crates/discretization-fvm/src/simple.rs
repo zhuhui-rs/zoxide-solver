@@ -18,7 +18,9 @@ use solver::case_config::{BoundaryKind, SolverConfig, SolverMethod};
 use solver::mesh::{subtract3, ValidatedGeometry};
 use solver::steady::SteadyLinearSolve;
 
-use crate::discretization::{Discretization, DiscretizationCapabilities, DiscretizationError};
+use crate::discretization::{
+    adjacency_pattern, Discretization, DiscretizationCapabilities, DiscretizationError,
+};
 use crate::gradient::{CellGradient, WlsGradientGeometry};
 
 error_macros::define_message_error! {
@@ -26,6 +28,14 @@ error_macros::define_message_error! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct SimpleError;
     fn new;
+}
+
+fn empty_vecs<T, const N: usize>(capacity: usize) -> [Vec<T>; N] {
+    std::array::from_fn(|_| Vec::with_capacity(capacity))
+}
+
+fn build_matrix(pattern: BlockCsrPattern, values: Vec<f64>) -> Result<BlockCsrMatrix, SimpleError> {
+    BlockCsrMatrix::with_values(pattern, values).map_err(|error| SimpleError::new(error.message()))
 }
 
 /// Boundary condition for one scalar field/component on a mesh patch.
@@ -213,10 +223,7 @@ impl NsDiscreteProblem {
         let wls = WlsGradientGeometry::build(geometry)
             .map_err(|error| SimpleError::new(error.message()))?;
 
-        let edges: Vec<(usize, usize)> = (0..n_internal)
-            .map(|face| (mesh.owner[face] as usize, mesh.neighbour[face] as usize))
-            .collect();
-        let momentum_pattern = BlockCsrPattern::from_symmetric_edges(n_cells, &edges)
+        let momentum_pattern = adjacency_pattern(mesh, n_cells, n_internal)
             .map_err(|error| SimpleError::new(error.message()))?;
         let pressure_pattern = momentum_pattern.clone();
         let diag_slot: Vec<usize> = (0..n_cells)
@@ -227,17 +234,11 @@ impl NsDiscreteProblem {
             })
             .collect();
 
-        let mut internal_owner = Vec::with_capacity(n_internal);
-        let mut internal_neighbour = Vec::with_capacity(n_internal);
+        let [mut internal_area_x, mut internal_area_y, mut internal_area_z, mut internal_distance, mut internal_face_weight, mut internal_diffusion] =
+            empty_vecs::<f64, 6>(n_internal);
+        let [mut internal_owner, mut internal_neighbour, mut owner_offdiag_slot, mut neighbour_offdiag_slot] =
+            empty_vecs::<usize, 4>(n_internal);
         let mut internal_area = Vec::with_capacity(n_internal);
-        let mut internal_area_x = Vec::with_capacity(n_internal);
-        let mut internal_area_y = Vec::with_capacity(n_internal);
-        let mut internal_area_z = Vec::with_capacity(n_internal);
-        let mut internal_distance = Vec::with_capacity(n_internal);
-        let mut internal_face_weight = Vec::with_capacity(n_internal);
-        let mut internal_diffusion = Vec::with_capacity(n_internal);
-        let mut owner_offdiag_slot = Vec::with_capacity(n_internal);
-        let mut neighbour_offdiag_slot = Vec::with_capacity(n_internal);
 
         for face in 0..n_internal {
             let owner = mesh.owner[face] as usize;
@@ -279,11 +280,8 @@ impl NsDiscreteProblem {
             );
         }
         let mut boundary_owner = Vec::new();
-        let mut boundary_diffusion = Vec::new();
-        let mut boundary_velocity_x = Vec::new();
-        let mut boundary_velocity_y = Vec::new();
-        let mut boundary_velocity_z = Vec::new();
-        let mut boundary_mass_flux = Vec::new();
+        let [mut boundary_diffusion, mut boundary_velocity_x, mut boundary_velocity_y, mut boundary_velocity_z, mut boundary_mass_flux] =
+            empty_vecs::<f64, 5>(0);
 
         for patch in &mesh.boundaries {
             let boundary = boundaries
@@ -440,8 +438,7 @@ impl NsDiscreteProblem {
         );
 
         let diagonal: Vec<f64> = self.diag_slot.iter().map(|&slot| values[slot]).collect();
-        let matrix = BlockCsrMatrix::with_values(self.momentum_pattern.clone(), values)
-            .map_err(|error| SimpleError::new(error.message()))?;
+        let matrix = build_matrix(self.momentum_pattern.clone(), values)?;
         Ok(MomentumSystem {
             matrix,
             rhs_x,
@@ -587,8 +584,7 @@ impl NsDiscreteProblem {
         values[diagonal_slot.expect("pattern contains reference diagonal")] = 1.0;
         rhs[reference] = 0.0;
 
-        let matrix = BlockCsrMatrix::with_values(self.pressure_pattern.clone(), values)
-            .map_err(|error| SimpleError::new(error.message()))?;
+        let matrix = build_matrix(self.pressure_pattern.clone(), values)?;
         Ok(PressureCorrectionSystem {
             matrix,
             rhs,
@@ -861,10 +857,10 @@ impl SimpleSolve {
             correct_mass_flux_internal_faces(
                 0..n_internal,
                 &problem.internal_owner,
-                &problem.internal_neighbour,
                 &rhie.face_g,
                 &p_correction,
                 &mut workspace.internal_flux,
+                &problem.internal_neighbour,
             );
         }
 
@@ -1130,8 +1126,16 @@ mod tests {
             .collect()
     }
 
+    fn solver_config(method: SolverMethod, tolerance: f64, max_iterations: usize) -> SolverConfig {
+        SolverConfig {
+            method,
+            tolerance,
+            max_iterations,
+        }
+    }
+
     fn test_settings() -> SimpleSettings {
-        SimpleSettings {
+        let mut settings = SimpleSettings {
             density: 1.0,
             viscosity: 0.1,
             velocity_relaxation: 0.7,
@@ -1140,21 +1144,15 @@ mod tests {
             continuity_tolerance: 1e-6,
             continuity_absolute_tolerance: 1e-10,
             max_iterations: 200,
-            pressure_reference: Some(PressureReference {
-                cell: 0,
-                value: 0.0,
-            }),
-            momentum_solver: SolverConfig {
-                method: SolverMethod::Bicgstab,
-                tolerance: 1e-12,
-                max_iterations: 2000,
-            },
-            pressure_solver: SolverConfig {
-                method: SolverMethod::Pcg,
-                tolerance: 1e-12,
-                max_iterations: 2000,
-            },
-        }
+            pressure_reference: None,
+            momentum_solver: solver_config(SolverMethod::Bicgstab, 1e-12, 2000),
+            pressure_solver: solver_config(SolverMethod::Pcg, 1e-12, 2000),
+        };
+        settings.pressure_reference = Some(PressureReference {
+            cell: 0,
+            value: 0.0,
+        });
+        settings
     }
 
     #[test]

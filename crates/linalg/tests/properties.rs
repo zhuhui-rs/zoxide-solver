@@ -112,120 +112,135 @@ fn random_edges(n: usize) -> impl Strategy<Value = Vec<(usize, usize)>> {
         .prop_map(|pairs| pairs.into_iter().filter(|(a, b)| a != b).collect())
 }
 
-fn build_symmetric_dd_matrix(pattern: BlockCsrPattern, raw: &[f64]) -> BlockCsrMatrix {
-    let n = pattern.n_rows();
-    let mut canonical = BTreeMap::new();
-    let mut cursor = 0;
-    for row in 0..n {
+fn visit_entries(pattern: &BlockCsrPattern, mut visit: impl FnMut(usize, usize, usize)) {
+    let mut slot = 0;
+    for row in 0..pattern.n_rows() {
         let start = pattern.row_offsets()[row];
         let end = pattern.row_offsets()[row + 1];
         for &col in &pattern.col_indices()[start..end] {
+            visit(row, col, slot);
+            slot += 1;
+        }
+    }
+}
+
+fn build_dd_matrix(pattern: BlockCsrPattern, raw: &[f64], symmetric: bool) -> BlockCsrMatrix {
+    let n = pattern.n_rows();
+    let mut canonical = BTreeMap::new();
+    if symmetric {
+        let mut cursor = 0;
+        visit_entries(&pattern, |row, col, _| {
             if col > row {
                 canonical.insert((row, col), raw[cursor]);
                 cursor += 1;
             }
-        }
+        });
     }
     let mut values = vec![0.0; pattern.nnz()];
     let mut row_abs = vec![0.0; n];
-    let mut slot = 0;
-    for (row, row_abs_slot) in row_abs.iter_mut().enumerate() {
-        let start = pattern.row_offsets()[row];
-        let end = pattern.row_offsets()[row + 1];
-        for &col in &pattern.col_indices()[start..end] {
-            if col != row {
+    visit_entries(&pattern, |row, col, slot| {
+        if col != row {
+            let value = if symmetric {
                 let key = if row < col { (row, col) } else { (col, row) };
-                let value = canonical[&key];
-                values[slot] = value;
-                *row_abs_slot += value.abs();
-            }
-            slot += 1;
+                canonical[&key]
+            } else {
+                raw[slot]
+            };
+            values[slot] = value;
+            row_abs[row] += value.abs();
         }
-    }
-    slot = 0;
-    for (row, &row_sum) in row_abs.iter().enumerate() {
-        let start = pattern.row_offsets()[row];
-        let end = pattern.row_offsets()[row + 1];
-        for &col in &pattern.col_indices()[start..end] {
-            if col == row {
-                values[slot] = row_sum + 1.0;
-            }
-            slot += 1;
+    });
+    visit_entries(&pattern, |row, col, slot| {
+        if col == row {
+            let extra = if symmetric { 0.0 } else { raw[slot].abs() };
+            values[slot] = row_abs[row] + 1.0 + extra;
         }
-    }
+    });
     BlockCsrMatrix::with_values(pattern, values).expect("diagonal is present by construction")
 }
 
-fn build_nonsymmetric_dd_matrix(pattern: BlockCsrPattern, raw: &[f64]) -> BlockCsrMatrix {
-    let n = pattern.n_rows();
-    let mut values = vec![0.0; pattern.nnz()];
-    let mut row_abs = vec![0.0; n];
-    let mut slot = 0;
-    for (row, row_abs_slot) in row_abs.iter_mut().enumerate() {
-        let start = pattern.row_offsets()[row];
-        let end = pattern.row_offsets()[row + 1];
-        for &col in &pattern.col_indices()[start..end] {
-            if col != row {
-                values[slot] = raw[slot];
-                *row_abs_slot += raw[slot].abs();
-            }
-            slot += 1;
-        }
-    }
-    slot = 0;
-    for (row, &row_sum) in row_abs.iter().enumerate() {
-        let start = pattern.row_offsets()[row];
-        let end = pattern.row_offsets()[row + 1];
-        for &col in &pattern.col_indices()[start..end] {
-            if col == row {
-                values[slot] = row_sum + 1.0 + raw[slot].abs();
-            }
-            slot += 1;
-        }
-    }
-    BlockCsrMatrix::with_values(pattern, values).expect("diagonal is present by construction")
+fn dd_system(
+    max_n: usize,
+    symmetric: bool,
+) -> impl Strategy<Value = (BlockCsrMatrix, Vec<f64>, Vec<f64>)> {
+    (1usize..=max_n).prop_flat_map(move |n| {
+        (
+            random_edges(n),
+            prop::collection::vec(small_f64(), n),
+            prop::collection::vec(small_f64(), n),
+        )
+            .prop_flat_map(move |(edges, rhs, x_true)| {
+                let pattern = BlockCsrPattern::from_symmetric_edges(n, &edges)
+                    .expect("generated edges are in range");
+                let nnz = pattern.nnz();
+                let rhs_owned = rhs.clone();
+                let x_owned = x_true.clone();
+                prop::collection::vec(small_f64(), nnz).prop_map(move |raw| {
+                    let matrix = build_dd_matrix(pattern.clone(), &raw, symmetric);
+                    (matrix, rhs_owned.clone(), x_owned.clone())
+                })
+            })
+    })
 }
 
 fn spd_system() -> impl Strategy<Value = (BlockCsrMatrix, Vec<f64>, Vec<f64>)> {
-    (1usize..=8).prop_flat_map(|n| {
-        (
-            random_edges(n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-        )
-            .prop_flat_map(move |(edges, rhs, x_true)| {
-                let pattern = BlockCsrPattern::from_symmetric_edges(n, &edges)
-                    .expect("generated edges are in range");
-                let nnz = pattern.nnz();
-                let rhs_owned = rhs.clone();
-                let x_owned = x_true.clone();
-                prop::collection::vec(small_f64(), nnz).prop_map(move |raw| {
-                    let matrix = build_symmetric_dd_matrix(pattern.clone(), &raw);
-                    (matrix, rhs_owned.clone(), x_owned.clone())
-                })
-            })
-    })
+    dd_system(8, true)
 }
 
 fn nonsymmetric_dd_system() -> impl Strategy<Value = (BlockCsrMatrix, Vec<f64>, Vec<f64>)> {
-    (1usize..=6).prop_flat_map(|n| {
-        (
-            random_edges(n),
-            prop::collection::vec(small_f64(), n),
-            prop::collection::vec(small_f64(), n),
-        )
-            .prop_flat_map(move |(edges, rhs, x_true)| {
-                let pattern = BlockCsrPattern::from_symmetric_edges(n, &edges)
-                    .expect("generated edges are in range");
-                let nnz = pattern.nnz();
-                let rhs_owned = rhs.clone();
-                let x_owned = x_true.clone();
-                prop::collection::vec(small_f64(), nnz).prop_map(move |raw| {
-                    let matrix = build_nonsymmetric_dd_matrix(pattern.clone(), &raw);
-                    (matrix, rhs_owned.clone(), x_owned.clone())
-                })
-            })
-    })
+    dd_system(6, false)
+}
+
+macro_rules! check_converged_solution {
+    ($solution:expr, $matrix:expr, $rhs:expr, $tolerance:expr, $max_iterations:expr, $slack:expr, $label:expr) => {{
+        let solution = $solution;
+        prop_assert!(
+            solution.converged,
+            "{} did not converge: iterations={}, residual={}",
+            $label,
+            solution.iterations,
+            solution.residual_norm
+        );
+        prop_assert!(solution.iterations <= $max_iterations);
+        prop_assert_eq!(solution.solution.len(), $matrix.pattern().n_rows());
+        prop_assert_eq!(solution.residual_history.len(), solution.iterations + 1);
+        let rhs_norm = norm($rhs);
+        prop_assert!(solution.residual_norm <= $tolerance * rhs_norm + 1e-300);
+        let mut ax = vec![0.0; $rhs.len()];
+        $matrix
+            .spmv(&solution.solution, &mut ax)
+            .expect("lengths match");
+        let true_residual: Vec<f64> = ax.iter().zip($rhs).map(|(a, b)| a - b).collect();
+        let true_residual_norm = norm(&true_residual);
+        prop_assert!(
+            true_residual_norm <= 10.0 * $tolerance * rhs_norm.max(1.0) + $slack,
+            "true residual {} too large",
+            true_residual_norm
+        );
+    }};
+}
+
+macro_rules! check_exact_guess {
+    ($solve:path, $options:expr, $matrix:expr, $x_true:expr, $message:expr) => {{
+        let mut exact_rhs = vec![0.0; $x_true.len()];
+        $matrix
+            .spmv(&$x_true, &mut exact_rhs)
+            .expect("lengths match");
+        let solution = $solve(&$matrix, &exact_rhs, Some(&$x_true), $options).expect($message);
+        prop_assert!(solution.converged);
+        prop_assert_eq!(solution.iterations, 0);
+        prop_assert_eq!(solution.solution, $x_true);
+        prop_assert_eq!(solution.residual_norm, 0.0);
+    }};
+}
+
+macro_rules! assert_both_reject {
+    ($matrix:expr, $rhs:expr, $guess:expr) => {{
+        prop_assert!(solve_pcg($matrix, $rhs, $guess, PcgOptions::new(1e-8, 10)).is_err());
+        prop_assert!(
+            solve_bicgstab($matrix, $rhs, $guess, BicgstabOptions::new(1e-8, 10)).is_err()
+        );
+    }};
 }
 
 proptest! {
@@ -312,15 +327,9 @@ proptest! {
         let n = pattern.n_rows();
         let values = matrix.values();
         let mut dense = vec![vec![0.0; n]; n];
-        let mut value_slot = 0;
-        for (row, dense_row) in dense.iter_mut().enumerate() {
-            let start = pattern.row_offsets()[row];
-            let end = pattern.row_offsets()[row + 1];
-            for &col in &pattern.col_indices()[start..end] {
-                dense_row[col] = values[value_slot];
-                value_slot += 1;
-            }
-        }
+        visit_entries(pattern, |row, col, slot| {
+            dense[row][col] = values[slot];
+        });
         for (row, dense_row) in dense.iter().enumerate() {
             for (col, &value) in dense_row.iter().enumerate() {
                 let expected = if pattern.slot(row, col).is_some() {
@@ -492,25 +501,20 @@ proptest! {
         let rhs = vec![1.0; n];
         let short = vec![1.0; n - 1];
         let long = vec![1.0; n + 1];
-        prop_assert!(solve_pcg(&matrix, &short, None, PcgOptions::new(1e-8, 10)).is_err());
-        prop_assert!(solve_bicgstab(&matrix, &short, None, BicgstabOptions::new(1e-8, 10)).is_err());
-        prop_assert!(solve_pcg(&matrix, &long, None, PcgOptions::new(1e-8, 10)).is_err());
-        prop_assert!(solve_bicgstab(&matrix, &long, None, BicgstabOptions::new(1e-8, 10)).is_err());
-        prop_assert!(
-            solve_pcg(&matrix, &rhs, Some(&short), PcgOptions::new(1e-8, 10)).is_err()
-        );
-        prop_assert!(
-            solve_bicgstab(&matrix, &rhs, Some(&short), BicgstabOptions::new(1e-8, 10)).is_err()
-        );
+        let cases: [(&[f64], Option<&[f64]>); 3] = [
+            (short.as_slice(), None),
+            (long.as_slice(), None),
+            (rhs.as_slice(), Some(short.as_slice())),
+        ];
+        for (test_rhs, guess) in cases {
+            assert_both_reject!(&matrix, test_rhs, guess);
+        }
 
         let rows_without_diag: Vec<BTreeSet<usize>> = (0..n)
             .map(|row| (0..n).filter(|&col| col != row).collect())
             .collect();
         let no_diag = BlockCsrMatrix::from_pattern(pattern_from_rows(&rows_without_diag));
-        prop_assert!(solve_pcg(&no_diag, &rhs, None, PcgOptions::new(1e-8, 10)).is_err());
-        prop_assert!(
-            solve_bicgstab(&no_diag, &rhs, None, BicgstabOptions::new(1e-8, 10)).is_err()
-        );
+        assert_both_reject!(&no_diag, &rhs, None);
     }
 
     #[test]
@@ -533,16 +537,23 @@ proptest! {
         let matrix = BlockCsrMatrix::with_values(pattern, values).expect("diagonal values");
         let all_positive = diag_raw.iter().all(|&value| value > 0);
         let all_nonzero = diag_raw.iter().all(|&value| value != 0);
-        let pcg = solve_pcg(&matrix, &rhs, None, PcgOptions::new(1e-8, 10));
-        prop_assert_eq!(pcg.is_ok(), all_positive);
-        if let Ok(solution) = pcg {
-            prop_assert!(solution.converged);
+        macro_rules! check_solver_result {
+            ($result:expr, $expected:expr) => {{
+                let result = $result;
+                prop_assert_eq!(result.is_ok(), $expected);
+                if let Ok(solution) = result {
+                    prop_assert!(solution.converged);
+                }
+            }};
         }
-        let bicgstab = solve_bicgstab(&matrix, &rhs, None, BicgstabOptions::new(1e-8, 10));
-        prop_assert_eq!(bicgstab.is_ok(), all_nonzero);
-        if let Ok(solution) = bicgstab {
-            prop_assert!(solution.converged);
-        }
+        check_solver_result!(
+            solve_pcg(&matrix, &rhs, None, PcgOptions::new(1e-8, 10)),
+            all_positive
+        );
+        check_solver_result!(
+            solve_bicgstab(&matrix, &rhs, None, BicgstabOptions::new(1e-8, 10)),
+            all_nonzero
+        );
     }
 }
 
@@ -560,39 +571,26 @@ proptest! {
             PcgOptions::new(tolerance, max_iterations),
         )
         .expect("valid SPD solve");
-        prop_assert!(
-            solution.converged,
-            "PCG did not converge: iterations={}, residual={}",
-            solution.iterations,
-            solution.residual_norm
-        );
-        prop_assert!(solution.iterations <= max_iterations);
-        prop_assert_eq!(solution.solution.len(), matrix.pattern().n_rows());
-        prop_assert_eq!(solution.residual_history.len(), solution.iterations + 1);
-        let rhs_norm = norm(&rhs);
-        prop_assert!(solution.residual_norm <= tolerance * rhs_norm + 1e-300);
-        let mut ax = vec![0.0; rhs.len()];
-        matrix.spmv(&solution.solution, &mut ax).expect("lengths match");
-        let true_residual: Vec<f64> = ax.iter().zip(&rhs).map(|(a, b)| a - b).collect();
-        let true_residual_norm = norm(&true_residual);
-        prop_assert!(
-            true_residual_norm <= 10.0 * tolerance * rhs_norm.max(1.0) + 1e-12,
-            "true residual {} too large",
-            true_residual_norm
+        check_converged_solution!(
+            solution,
+            &matrix,
+            &rhs,
+            tolerance,
+            max_iterations,
+            1e-12,
+            "PCG"
         );
     }
 
     #[test]
     fn pcg_returns_exact_initial_guess_without_iterating((matrix, _rhs, x_true) in spd_system()) {
-        let mut exact_rhs = vec![0.0; x_true.len()];
-        matrix.spmv(&x_true, &mut exact_rhs).expect("lengths match");
-        let options = PcgOptions::new(1e-12, 10);
-        let solution = solve_pcg(&matrix, &exact_rhs, Some(&x_true), options)
-            .expect("valid SPD solve");
-        prop_assert!(solution.converged);
-        prop_assert_eq!(solution.iterations, 0);
-        prop_assert_eq!(solution.solution, x_true);
-        prop_assert_eq!(solution.residual_norm, 0.0);
+        check_exact_guess!(
+            solve_pcg,
+            PcgOptions::new(1e-12, 10),
+            matrix,
+            x_true,
+            "valid SPD solve"
+        );
     }
 
     #[test]
@@ -608,25 +606,14 @@ proptest! {
             BicgstabOptions::new(tolerance, max_iterations),
         )
         .expect("valid diagonally dominant solve");
-        prop_assert!(
-            solution.converged,
-            "BiCGStab did not converge: iterations={}, residual={}",
-            solution.iterations,
-            solution.residual_norm
-        );
-        prop_assert!(solution.iterations <= max_iterations);
-        prop_assert_eq!(solution.solution.len(), matrix.pattern().n_rows());
-        prop_assert_eq!(solution.residual_history.len(), solution.iterations + 1);
-        let rhs_norm = norm(&rhs);
-        prop_assert!(solution.residual_norm <= tolerance * rhs_norm + 1e-300);
-        let mut ax = vec![0.0; rhs.len()];
-        matrix.spmv(&solution.solution, &mut ax).expect("lengths match");
-        let true_residual: Vec<f64> = ax.iter().zip(&rhs).map(|(a, b)| a - b).collect();
-        let true_residual_norm = norm(&true_residual);
-        prop_assert!(
-            true_residual_norm <= 10.0 * tolerance * rhs_norm.max(1.0) + 1e-10,
-            "true residual {} too large",
-            true_residual_norm
+        check_converged_solution!(
+            solution,
+            &matrix,
+            &rhs,
+            tolerance,
+            max_iterations,
+            1e-10,
+            "BiCGStab"
         );
     }
 
@@ -634,14 +621,12 @@ proptest! {
     fn bicgstab_returns_exact_initial_guess_without_iterating(
         (matrix, _rhs, x_true) in nonsymmetric_dd_system()
     ) {
-        let mut exact_rhs = vec![0.0; x_true.len()];
-        matrix.spmv(&x_true, &mut exact_rhs).expect("lengths match");
-        let options = BicgstabOptions::new(1e-12, 10);
-        let solution = solve_bicgstab(&matrix, &exact_rhs, Some(&x_true), options)
-            .expect("valid diagonally dominant solve");
-        prop_assert!(solution.converged);
-        prop_assert_eq!(solution.iterations, 0);
-        prop_assert_eq!(solution.solution, x_true);
-        prop_assert_eq!(solution.residual_norm, 0.0);
+        check_exact_guess!(
+            solve_bicgstab,
+            BicgstabOptions::new(1e-12, 10),
+            matrix,
+            x_true,
+            "valid diagonally dominant solve"
+        );
     }
 }

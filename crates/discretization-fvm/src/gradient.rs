@@ -1,7 +1,7 @@
 //! Weighted least-squares (WLS) cell gradient for FVM.
 
 use fvm_kernels::wls_gradient;
-use solver::mesh::{cross3, dot3, subtract3, ValidatedGeometry};
+use solver::mesh::{cross3, dot3, scale3, subtract3, ValidatedGeometry};
 
 error_macros::define_message_error! {
     /// Structured error returned by WLS gradient geometry construction or evaluation.
@@ -191,11 +191,7 @@ fn planar_basis(neighbors: &[NeighborEntry]) -> Option<([f64; 3], [f64; 3])> {
     let u = neighbors.iter().find_map(|&(_, d, _)| unit_vector(d))?;
     let v = neighbors.iter().find_map(|&(_, d, _)| {
         let projection = dot3(d, u);
-        let residual = [
-            d[0] - projection * u[0],
-            d[1] - projection * u[1],
-            d[2] - projection * u[2],
-        ];
+        let residual = subtract3(d, scale3(u, projection));
         let residual_sq = dot3(residual, residual);
         let d_sq = dot3(d, d);
         if d_sq > 0.0 && residual_sq > 1e-24 * d_sq {

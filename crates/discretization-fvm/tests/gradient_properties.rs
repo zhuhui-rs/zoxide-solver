@@ -1,10 +1,8 @@
 //! Property-based tests for the WLS cell gradient.
 
-use discretization_fvm::WlsGradientGeometry;
-use mesh_core::MeshData;
-use mesh_gen::{generate_hex_box, HexParams};
+use discretization_fvm::{CellGradient, WlsGradientGeometry};
 use proptest::prelude::*;
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
+use solver::mesh::{dot3 as dot, ValidatedGeometry};
 
 type Matrix3 = [[f64; 3]; 3];
 
@@ -26,10 +24,6 @@ fn mat_vec(m: &Matrix3, v: [f64; 3]) -> [f64; 3] {
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
         m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
     ]
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn angle_degrees() -> impl Strategy<Value = f64> {
@@ -101,12 +95,7 @@ fn similarity() -> impl Strategy<Value = (Matrix3, f64)> {
 }
 
 fn transformed_box(cells: [u32; 3], linear: &Matrix3, translation: [f64; 3]) -> ValidatedGeometry {
-    let params = HexParams {
-        origin: [0.0; 3],
-        lengths: [1.0; 3],
-        cells,
-    };
-    let mut mesh: MeshData = generate_hex_box(&params).expect("mesh generation");
+    let mut mesh = test_support::hex_box_mesh(cells);
     for index in 0..mesh.nodes.x.len() {
         let point = mat_vec(
             linear,
@@ -120,8 +109,44 @@ fn transformed_box(cells: [u32; 3], linear: &Matrix3, translation: [f64; 3]) -> 
         mesh.nodes.y[index] = point[1] + translation[1];
         mesh.nodes.z[index] = point[2] + translation[2];
     }
-    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
-    MeshGeometryBuilder::build(topology).expect("valid geometry")
+    test_support::validated_geometry(mesh)
+}
+
+fn wls_for(geometry: &ValidatedGeometry) -> WlsGradientGeometry {
+    WlsGradientGeometry::build(geometry).expect("test box must have full-rank WLS geometry")
+}
+
+fn compute_linear_gradient(
+    geometry: &ValidatedGeometry,
+    wls: &WlsGradientGeometry,
+    gradient: [f64; 3],
+    offset: f64,
+) -> CellGradient {
+    let phi: Vec<f64> = geometry
+        .cell_centers
+        .iter()
+        .map(|center| offset + dot(gradient, *center))
+        .collect();
+    wls.compute_gradient(&phi).expect("matching field length")
+}
+
+fn check_gradient_components(
+    computed: &CellGradient,
+    expected: [f64; 3],
+    tolerance: f64,
+) -> Result<(), TestCaseError> {
+    for (cell, ((&gx, &gy), &gz)) in computed
+        .x
+        .iter()
+        .zip(&computed.y)
+        .zip(&computed.z)
+        .enumerate()
+    {
+        check_component("x", cell, gx, expected[0], tolerance)?;
+        check_component("y", cell, gy, expected[1], tolerance)?;
+        check_component("z", cell, gz, expected[2], tolerance)?;
+    }
+    Ok(())
 }
 
 fn check_component(
@@ -158,30 +183,14 @@ proptest! {
         offset in small_f64(),
     ) {
         let geometry = transformed_box(cells, &affine, translation);
-        let wls = WlsGradientGeometry::build(&geometry)
-            .expect("full-rank affine box must have WLS geometry");
+        let wls = wls_for(&geometry);
         let n = geometry.topology.n_cells;
         prop_assert_eq!(wls.n_cells, n);
-        let phi: Vec<f64> = geometry
-            .cell_centers
-            .iter()
-            .map(|center| offset + dot(expected, *center))
-            .collect();
-        let computed = wls.compute_gradient(&phi).expect("matching field length");
+        let computed = compute_linear_gradient(&geometry, &wls, expected, offset);
         prop_assert_eq!(computed.x.len(), n);
         prop_assert_eq!(computed.y.len(), n);
         prop_assert_eq!(computed.z.len(), n);
-        for (cell, ((&gx, &gy), &gz)) in computed
-            .x
-            .iter()
-            .zip(&computed.y)
-            .zip(&computed.z)
-            .enumerate()
-        {
-            check_component("x", cell, gx, expected[0], 1e-9)?;
-            check_component("y", cell, gy, expected[1], 1e-9)?;
-            check_component("z", cell, gz, expected[2], 1e-9)?;
-        }
+        check_gradient_components(&computed, expected, 1e-9)?;
     }
 
     #[test]
@@ -196,10 +205,8 @@ proptest! {
         let n = base_geometry.topology.n_cells;
         let phi = raw_phi[..n].to_vec();
 
-        let base_wls = WlsGradientGeometry::build(&base_geometry)
-            .expect("base box must have full-rank WLS geometry");
-        let wls = WlsGradientGeometry::build(&geometry)
-            .expect("similarity-transformed box must have full-rank WLS geometry");
+        let base_wls = wls_for(&base_geometry);
+        let wls = wls_for(&geometry);
         let base_gradient = base_wls
             .compute_gradient(&phi)
             .expect("matching base field length");
@@ -235,13 +242,12 @@ proptest! {
     fn wls_gradient_on_rotated_planar_slabs_recovers_in_plane_projection(
         cells in (2u32..=3, 2u32..=3).prop_map(|(nx, ny)| [nx, ny, 1]),
         (linear, _scale) in similarity(),
-        translation in translation(),
         field_gradient in vector3(),
+        translation in translation(),
         offset in small_f64(),
     ) {
         let geometry = transformed_box(cells, &linear, translation);
-        let wls = WlsGradientGeometry::build(&geometry)
-            .expect("planar slab must have rank-2 WLS geometry");
+        let wls = wls_for(&geometry);
         let normal_raw = mat_vec(&linear, [0.0, 0.0, 1.0]);
         let normal_norm = dot(normal_raw, normal_raw).sqrt();
         let normal = [
@@ -255,12 +261,8 @@ proptest! {
             field_gradient[1] - out_of_plane * normal[1],
             field_gradient[2] - out_of_plane * normal[2],
         ];
-        let phi: Vec<f64> = geometry
-            .cell_centers
-            .iter()
-            .map(|center| offset + dot(field_gradient, *center))
-            .collect();
-        let computed = wls.compute_gradient(&phi).expect("matching field length");
+        let computed = compute_linear_gradient(&geometry, &wls, field_gradient, offset);
+        check_gradient_components(&computed, expected, 1e-9)?;
         for (cell, ((&gx, &gy), &gz)) in computed
             .x
             .iter()
@@ -268,9 +270,6 @@ proptest! {
             .zip(&computed.z)
             .enumerate()
         {
-            check_component("x", cell, gx, expected[0], 1e-9)?;
-            check_component("y", cell, gy, expected[1], 1e-9)?;
-            check_component("z", cell, gz, expected[2], 1e-9)?;
             let normal_component = dot([gx, gy, gz], normal);
             let gradient_norm = dot([gx, gy, gz], [gx, gy, gz]).sqrt();
             prop_assert!(
@@ -310,18 +309,21 @@ proptest! {
         raw_phi in prop::collection::vec(small_f64(), 27),
     ) {
         let geometry = transformed_box(cells, &affine, translation);
-        let wls = WlsGradientGeometry::build(&geometry)
-            .expect("full-rank affine box must have WLS geometry");
+        let wls = wls_for(&geometry);
         let n = geometry.topology.n_cells;
         let n_internal = geometry.topology.n_internal_faces;
+        let expected_len = 2 * n_internal;
         prop_assert_eq!(wls.n_cells, n);
         prop_assert_eq!(wls.row_offsets.len(), n + 1);
         prop_assert_eq!(wls.row_offsets[0], 0);
-        prop_assert_eq!(*wls.row_offsets.last().unwrap(), 2 * n_internal);
-        prop_assert_eq!(wls.col_indices.len(), 2 * n_internal);
-        prop_assert_eq!(wls.coeff_x.len(), 2 * n_internal);
-        prop_assert_eq!(wls.coeff_y.len(), 2 * n_internal);
-        prop_assert_eq!(wls.coeff_z.len(), 2 * n_internal);
+        prop_assert_eq!(*wls.row_offsets.last().unwrap(), expected_len);
+        let lengths = [
+            wls.col_indices.len(),
+            wls.coeff_x.len(),
+            wls.coeff_y.len(),
+            wls.coeff_z.len(),
+        ];
+        prop_assert!(lengths.iter().all(|&len| len == expected_len));
         for (cell, offsets) in wls.row_offsets.windows(2).enumerate() {
             let start = offsets[0];
             let end = offsets[1];

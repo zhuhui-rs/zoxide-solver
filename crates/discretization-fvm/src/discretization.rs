@@ -17,6 +17,18 @@ use solver::mesh::{norm3, subtract3, ValidatedGeometry};
 
 use crate::boundary::{BoundaryGroup, ColoredBoundaryGroup};
 
+/// Build the symmetric CSR adjacency pattern from internal mesh faces.
+pub(crate) fn adjacency_pattern(
+    mesh: &mesh_core::MeshData,
+    n_cells: usize,
+    n_internal: usize,
+) -> Result<BlockCsrPattern, linalg::LinAlgError> {
+    let edges: Vec<(usize, usize)> = (0..n_internal)
+        .map(|face| (mesh.owner[face] as usize, mesh.neighbour[face] as usize))
+        .collect();
+    BlockCsrPattern::from_symmetric_edges(n_cells, &edges)
+}
+
 /// Discretization features supported by an implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiscretizationCapabilities {
@@ -119,10 +131,7 @@ impl FvmDiscretization {
         let n_cells = topology.n_cells;
         let n_internal = topology.n_internal_faces;
 
-        let edges: Vec<(usize, usize)> = (0..n_internal)
-            .map(|face| (mesh.owner[face] as usize, mesh.neighbour[face] as usize))
-            .collect();
-        let pattern = BlockCsrPattern::from_symmetric_edges(n_cells, &edges)
+        let pattern = adjacency_pattern(mesh, n_cells, n_internal)
             .expect("validated mesh adjacency forms a valid matrix pattern");
         let diag_slot: Vec<usize> = (0..n_cells)
             .map(|cell| {
