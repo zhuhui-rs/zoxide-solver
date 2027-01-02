@@ -228,3 +228,79 @@ proptest! {
         prop_assert_eq!(dump.matches('(').count(), dump.matches(')').count());
     }
 }
+
+#[test]
+fn dump_matches_golden_snapshot_for_all_sections_and_operators() {
+    let model = PdeModel::new(
+        "golden",
+        2,
+        vec![
+            FieldDecl {
+                id: FieldId::new(0),
+                name: "T".to_owned(),
+                kind: FieldKind::Scalar,
+            },
+            FieldDecl {
+                id: FieldId::new(1),
+                name: "U".to_owned(),
+                kind: FieldKind::Scalar,
+            },
+        ],
+        vec![VectorDecl {
+            id: VectorId::new(0),
+            name: "Vec".to_owned(),
+            components: vec![FieldId::new(0), FieldId::new(0)],
+        }],
+        vec![ParameterDecl {
+            id: ParamId::new(0),
+            name: "nu".to_owned(),
+            ty: ScalarType::F64,
+        }],
+        vec![
+            Equation::new(PdeExpr::Unary(
+                UnaryOp::Neg,
+                Box::new(PdeExpr::Binary(
+                    BinaryOp::Mul,
+                    Box::new(PdeExpr::FieldRef(FieldId::new(0))),
+                    Box::new(PdeExpr::ParamRef(ParamId::new(0))),
+                )),
+            )),
+            Equation::new(PdeExpr::Binary(
+                BinaryOp::Sub,
+                Box::new(PdeExpr::Call(
+                    OperatorId::Div,
+                    vec![
+                        PdeExpr::FieldRef(FieldId::new(0)),
+                        PdeExpr::VectorRef(VectorId::new(0)),
+                    ],
+                )),
+                Box::new(PdeExpr::Call(
+                    OperatorId::Laplacian,
+                    vec![PdeExpr::FieldRef(FieldId::new(1))],
+                )),
+            )),
+            Equation::new(PdeExpr::Binary(
+                BinaryOp::Add,
+                Box::new(PdeExpr::FieldRef(FieldId::new(9))),
+                Box::new(PdeExpr::ParamRef(ParamId::new(9))),
+            )),
+        ],
+    );
+    let expected = concat!(
+        "name: golden\n",
+        "dimension: 2\n",
+        "schema_version: 2\n",
+        "fields:\n",
+        "  #0 T: Scalar\n",
+        "  #1 U: Scalar\n",
+        "vectors:\n",
+        "  #0 Vec = (T#0, T#0)\n",
+        "parameters:\n",
+        "  #0 nu: f64\n",
+        "equations:\n",
+        "  [0] residual = -(T#0 * nu#0)\n",
+        "  [1] residual = (div(T#0, Vec#0) - laplacian(U#1))\n",
+        "  [2] residual = (<undeclared>#9 + <undeclared>#9)\n",
+    );
+    assert_eq!(model.dump(), expected);
+}
