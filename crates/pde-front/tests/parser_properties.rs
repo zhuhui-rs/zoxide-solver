@@ -22,7 +22,7 @@ fn expression_strategy(
     n_params: usize,
     has_vector: bool,
 ) -> BoxedStrategy<PdeExpr> {
-    let leaf = (0usize..(n_fields + n_params + 1), 0i64..=64)
+    let scalar_leaf = (0usize..(n_fields + n_params + 1), 0i64..=64)
         .prop_map(move |(kind, raw)| {
             if kind < n_fields {
                 PdeExpr::FieldRef(FieldId::new(kind as u32))
@@ -33,7 +33,17 @@ fn expression_strategy(
             }
         })
         .boxed();
-
+    let tuple_leaf = prop::collection::vec(0usize..n_fields, 3)
+        .prop_map(|fields| {
+            PdeExpr::FieldTuple(
+                fields
+                    .into_iter()
+                    .map(|field| FieldId::new(field as u32))
+                    .collect(),
+            )
+        })
+        .boxed();
+    let leaf = prop_oneof![scalar_leaf, tuple_leaf].boxed();
     leaf.prop_recursive(4, 48, 3, move |inner| {
         let binary = (binary_op_strategy(), inner.clone(), inner.clone())
             .prop_map(|(op, lhs, rhs)| PdeExpr::Binary(op, Box::new(lhs), Box::new(rhs)));
@@ -43,8 +53,43 @@ fn expression_strategy(
                 vec![PdeExpr::FieldRef(FieldId::new(field as u32))],
             )
         });
+        let grad = (0usize..n_fields, 0usize..3).prop_map(|(field, index)| {
+            PdeExpr::Call(
+                OperatorId::Grad,
+                vec![
+                    PdeExpr::FieldRef(FieldId::new(field as u32)),
+                    PdeExpr::Index(index),
+                ],
+            )
+        });
+        let div_field_tuple = (0usize..n_fields, prop::collection::vec(0usize..n_fields, 3))
+            .prop_map(|(field, tuple)| {
+                PdeExpr::Call(
+                    OperatorId::Div,
+                    vec![
+                        PdeExpr::FieldRef(FieldId::new(field as u32)),
+                        PdeExpr::FieldTuple(
+                            tuple
+                                .into_iter()
+                                .map(|id| FieldId::new(id as u32))
+                                .collect(),
+                        ),
+                    ],
+                )
+            });
+        let div_tuple_single = prop::collection::vec(0usize..n_fields, 3).prop_map(|tuple| {
+            PdeExpr::Call(
+                OperatorId::Div,
+                vec![PdeExpr::FieldTuple(
+                    tuple
+                        .into_iter()
+                        .map(|id| FieldId::new(id as u32))
+                        .collect(),
+                )],
+            )
+        });
         if has_vector {
-            let div = (0usize..n_fields).prop_map(move |field| {
+            let div_vector = (0usize..n_fields).prop_map(move |field| {
                 PdeExpr::Call(
                     OperatorId::Div,
                     vec![
@@ -53,9 +98,21 @@ fn expression_strategy(
                     ],
                 )
             });
-            prop_oneof![binary, laplacian, div].boxed()
+            let div_vector_single = (0usize..1).prop_map(|_| {
+                PdeExpr::Call(OperatorId::Div, vec![PdeExpr::VectorRef(VectorId::new(0))])
+            });
+            prop_oneof![
+                binary,
+                laplacian,
+                grad,
+                div_field_tuple,
+                div_tuple_single,
+                div_vector,
+                div_vector_single
+            ]
+            .boxed()
         } else {
-            prop_oneof![binary, laplacian].boxed()
+            prop_oneof![binary, laplacian, grad, div_field_tuple, div_tuple_single].boxed()
         }
     })
     .boxed()
@@ -74,8 +131,13 @@ fn render_expr(expr: &PdeExpr) -> String {
     match expr {
         PdeExpr::Const(value) => format!("{value:?}"),
         PdeExpr::FieldRef(id) => format!("F{}", id.0),
+        PdeExpr::FieldTuple(ids) => {
+            let fields: Vec<String> = ids.iter().map(|id| format!("F{}", id.0)).collect();
+            format!("({})", fields.join(", "))
+        }
         PdeExpr::ParamRef(id) => format!("P{}", id.0),
         PdeExpr::VectorRef(id) => format!("V{}", id.0),
+        PdeExpr::Index(index) => format!("{index}"),
         PdeExpr::Unary(_, operand) => format!("-{}", render_expr(operand)),
         PdeExpr::Binary(op, lhs, rhs) => format!(
             "({} {} {})",
@@ -86,11 +148,13 @@ fn render_expr(expr: &PdeExpr) -> String {
         PdeExpr::Call(OperatorId::Laplacian, args) => {
             format!("laplacian({})", render_expr(&args[0]))
         }
-        PdeExpr::Call(OperatorId::Div, args) => {
-            let PdeExpr::VectorRef(vector_id) = &args[1] else {
-                unreachable!("generated div calls always reference a vector group")
-            };
-            format!("div({}, V{})", render_expr(&args[0]), vector_id.0)
+        PdeExpr::Call(OperatorId::Div, args) => match args.as_slice() {
+            [argument] => format!("div({})", render_expr(argument)),
+            [field, vector] => format!("div({}, {})", render_expr(field), render_expr(vector)),
+            _ => unreachable!("generated div calls have one or two arguments"),
+        },
+        PdeExpr::Call(OperatorId::Grad, args) => {
+            format!("grad({}, {})", render_expr(&args[0]), render_expr(&args[1]))
         }
     }
 }
@@ -300,11 +364,16 @@ fn malformed_case(mutation: usize) -> (String, &'static str) {
             "exactly 1",
         ),
         9 => (
-            source(base_fields, base_vectors, base_parameters, "div(F0) = 0;"),
-            "exactly 2",
+            source(
+                base_fields,
+                base_vectors,
+                base_parameters,
+                "div(F0, V0, F1) = 0;",
+            ),
+            "1 or 2",
         ),
         10 => (
-            source(base_fields, base_vectors, base_parameters, "grad(F0) = 0;"),
+            source(base_fields, base_vectors, base_parameters, "curl(F0) = 0;"),
             "unsupported operator",
         ),
         11 => (
@@ -325,9 +394,53 @@ fn malformed_case(mutation: usize) -> (String, &'static str) {
             ),
             "expected",
         ),
-        _ => (
+        13 => (
             source(base_fields, base_vectors, base_parameters, "(F0 F1) = 0;"),
             "trailing",
+        ),
+        14 => (
+            source(
+                base_fields,
+                base_vectors,
+                base_parameters,
+                "div((F0, F1)) = 0;",
+            ),
+            "components",
+        ),
+        15 => (
+            source(
+                base_fields,
+                base_vectors,
+                base_parameters,
+                "div((F0, F1, F9)) = 0;",
+            ),
+            "undeclared",
+        ),
+        16 => (
+            source(base_fields, base_vectors, base_parameters, "grad(F0) = 0;"),
+            "exactly 2",
+        ),
+        17 => (
+            source(
+                base_fields,
+                base_vectors,
+                base_parameters,
+                "grad(F0, P0) = 0;",
+            ),
+            "integer",
+        ),
+        18 => (
+            source(
+                base_fields,
+                base_vectors,
+                base_parameters,
+                "grad(F0, 3) = 0;",
+            ),
+            "out of range",
+        ),
+        _ => (
+            source(base_fields, base_vectors, base_parameters, "(F0, F1) = 0;"),
+            "components",
         ),
     }
 }
@@ -403,7 +516,7 @@ proptest! {
     }
 
     #[test]
-    fn malformed_sources_return_structured_errors(mutation in 0usize..14) {
+    fn malformed_sources_return_structured_errors(mutation in 0usize..20) {
         let (source, needle) = malformed_case(mutation);
         let err = parse_pde_str(&source).expect_err("malformed model must be rejected");
         prop_assert!(

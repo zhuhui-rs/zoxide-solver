@@ -10,8 +10,11 @@ fn dump_expr() -> BoxedStrategy<PdeExpr> {
     let leaf = prop_oneof![
         (-16i64..=16).prop_map(|raw| PdeExpr::Const(raw as f64 / 4.0)),
         (0u32..=5).prop_map(|id| PdeExpr::FieldRef(FieldId::new(id))),
+        prop::collection::vec(0u32..=5, 0..=3)
+            .prop_map(|ids| { PdeExpr::FieldTuple(ids.into_iter().map(FieldId::new).collect()) }),
         (0u32..=4).prop_map(|id| PdeExpr::ParamRef(ParamId::new(id))),
         (0u32..=3).prop_map(|id| PdeExpr::VectorRef(VectorId::new(id))),
+        (0usize..=4).prop_map(PdeExpr::Index),
     ]
     .boxed();
 
@@ -28,11 +31,11 @@ fn dump_expr() -> BoxedStrategy<PdeExpr> {
             };
             PdeExpr::Binary(op, Box::new(lhs), Box::new(rhs))
         });
-        let call = (0u8..2, prop::collection::vec(inner, 0..=2)).prop_map(|(kind, args)| {
-            let op = if kind == 0 {
-                OperatorId::Laplacian
-            } else {
-                OperatorId::Div
+        let call = (0u8..3, prop::collection::vec(inner, 0..=2)).prop_map(|(kind, args)| {
+            let op = match kind {
+                0 => OperatorId::Laplacian,
+                1 => OperatorId::Div,
+                _ => OperatorId::Grad,
             };
             PdeExpr::Call(op, args)
         });
@@ -137,6 +140,7 @@ fn call_name(op: OperatorId) -> &'static str {
     match op {
         OperatorId::Laplacian => "laplacian",
         OperatorId::Div => "div",
+        OperatorId::Grad => "grad",
     }
 }
 
@@ -144,8 +148,13 @@ fn format_expr(model: &PdeModel, expr: &PdeExpr) -> String {
     match expr {
         PdeExpr::Const(value) => format!("{value:?}"),
         PdeExpr::FieldRef(id) => field_lookup(model, id.0),
+        PdeExpr::FieldTuple(ids) => {
+            let components: Vec<String> = ids.iter().map(|id| field_lookup(model, id.0)).collect();
+            format!("({})", components.join(", "))
+        }
         PdeExpr::ParamRef(id) => param_lookup(model, id.0),
         PdeExpr::VectorRef(id) => vector_lookup(model, id.0),
+        PdeExpr::Index(index) => format!("{index}"),
         PdeExpr::Unary(UnaryOp::Neg, operand) => format!("-{}", format_expr(model, operand)),
         PdeExpr::Binary(op, lhs, rhs) => format!(
             "({} {} {})",
@@ -284,12 +293,20 @@ fn dump_matches_golden_snapshot_for_all_sections_and_operators() {
                 Box::new(PdeExpr::FieldRef(FieldId::new(9))),
                 Box::new(PdeExpr::ParamRef(ParamId::new(9))),
             )),
+            Equation::new(PdeExpr::Binary(
+                BinaryOp::Add,
+                Box::new(PdeExpr::FieldTuple(vec![FieldId::new(0), FieldId::new(1)])),
+                Box::new(PdeExpr::Call(
+                    OperatorId::Grad,
+                    vec![PdeExpr::FieldRef(FieldId::new(1)), PdeExpr::Index(1)],
+                )),
+            )),
         ],
     );
     let expected = concat!(
         "name: golden\n",
         "dimension: 2\n",
-        "schema_version: 2\n",
+        "schema_version: 3\n",
         "fields:\n",
         "  #0 T: Scalar\n",
         "  #1 U: Scalar\n",
@@ -301,6 +318,7 @@ fn dump_matches_golden_snapshot_for_all_sections_and_operators() {
         "  [0] residual = -(T#0 * nu#0)\n",
         "  [1] residual = (div(T#0, Vec#0) - laplacian(U#1))\n",
         "  [2] residual = (<undeclared>#9 + <undeclared>#9)\n",
+        "  [3] residual = ((T#0, U#1) + grad(U#1, 1))\n",
     );
     assert_eq!(model.dump(), expected);
 }
