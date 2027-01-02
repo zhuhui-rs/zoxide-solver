@@ -26,7 +26,7 @@ pde-dsl model + CaseConfig.toml (optional [flow] velocity) + mesh.toml
 The target layering is orthogonal along two axes — **discretization method**
 (FVM now, FEM later) and **execution platform** (CPU now, GPU later):
 
-- **Layer 1 — PDE DSL / Equation IR**: `pde!` / `PdeModel` (schema version 2)
+- **Layer 1 — PDE DSL / Equation IR**: `pde!` / `PdeModel` (schema version 3)
   describe only the continuous equation: `fields`, `vectors` (metadata
   grouping scalar components), `parameters`, equation residual
   expressions, operators `Laplacian`, `Div` and `Grad`; no cells/faces/DOF
@@ -59,13 +59,14 @@ crates never depend on `mesh-gen`; the dependency guard covers both apps.
 
 ## Crates
 
-- `crates/pde-model`: `PdeModel` schema version 2 (`fields`, `vectors`/
-  `VectorDecl`, `parameters`, expressions, `Laplacian`/`Div`) and Equation View
-  `dump()`.
+- `crates/pde-model`: `PdeModel` schema version 3 (`fields`, `vectors`/
+  `VectorDecl`, `parameters`, expressions, `Laplacian`/`Div`/`Grad`,
+  `FieldTuple`/`Index`) and Equation View `dump()`.
 - `crates/pde-macro`: thin `pde!` proc-macro wrapper.
 - `crates/pde-front`: parser, validator and `quote` builder for `pde!`
   (and runtime `parse_pde_str`): `vectors{}` declarations, precedence
-  expression parser, `ParamRef`, `div(field, vector)`.
+  expression parser, `ParamRef`, field tuples, one/two-argument `div`, and
+  `grad(field, component)`.
 - `crates/pde-dsl`: leaf crate defining the current physics packages,
   `laplace3d()`, `advection_diffusion()` and `navier_stokes()`.
 - `crates/kernel-macros`: thin `#[kernel]` proc-macro wrapper.
