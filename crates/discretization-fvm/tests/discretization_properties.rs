@@ -11,21 +11,7 @@ use solver::case_config::{
     BoundaryConfig, BoundaryKind, CaseConfig, FlowConfig, MeshConfig, OutputConfig,
     RoleSolverConfig, SolverMethod, SCALAR_SOLVER_ROLE,
 };
-use solver::mesh::{norm3, subtract3};
-
-const PATCH_NAMES: [&str; 6] = ["left", "right", "bottom", "top", "back", "front"];
-
-fn small_f64() -> impl Strategy<Value = f64> {
-    (-100i64..=100).prop_map(|value| value as f64 / 4.0)
-}
-
-fn vector3() -> impl Strategy<Value = [f64; 3]> {
-    (small_f64(), small_f64(), small_f64()).prop_map(|(x, y, z)| [x, y, z])
-}
-
-fn positive_factor() -> impl Strategy<Value = f64> {
-    (1i64..=8).prop_map(|value| value as f64 / 4.0)
-}
+use test_support::prop_support::{close, positive_factor, small_f64, vector3, PATCH_NAMES};
 
 fn cell_dims() -> impl Strategy<Value = [u32; 3]> {
     (1u32..=2, 1u32..=2, 1u32..=2).prop_map(|(x, y, z)| [x, y, z])
@@ -37,21 +23,6 @@ fn patch_kinds() -> impl Strategy<Value = Vec<bool>> {
 
 fn boundary_values() -> impl Strategy<Value = Vec<f64>> {
     prop::collection::vec(small_f64(), PATCH_NAMES.len())
-}
-
-fn close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), TestCaseError> {
-    let error = (actual - expected).abs();
-    let bound = tol * (1.0 + expected.abs());
-    prop_assert!(
-        error <= bound,
-        "{}: got {}, expected {}, error {} > {}",
-        label,
-        actual,
-        expected,
-        error,
-        bound
-    );
-    Ok(())
 }
 
 fn make_case(kinds: &[bool], values: &[f64], flow: Option<[f64; 3]>, field: &str) -> CaseConfig {
@@ -112,24 +83,17 @@ fn nested_advection_residual(outer: f64, inner: f64) -> PdeExpr {
             PdeExpr::VectorRef(VectorId::new(0)),
         ],
     );
-    let inner_diffusion = PdeExpr::Binary(
+    let inner_diffusion = test_support::binary_expr(
         BinaryOp::Mul,
-        Box::new(PdeExpr::Const(inner)),
-        Box::new(laplacian(FieldId::new(0))),
+        PdeExpr::Const(inner),
+        laplacian(FieldId::new(0)),
     );
-    let outer_diffusion = PdeExpr::Binary(
-        BinaryOp::Mul,
-        Box::new(PdeExpr::Const(outer)),
-        Box::new(inner_diffusion),
-    );
-    PdeExpr::Binary(
+    let outer_diffusion =
+        test_support::binary_expr(BinaryOp::Mul, PdeExpr::Const(outer), inner_diffusion);
+    test_support::binary_expr(
         BinaryOp::Sub,
-        Box::new(PdeExpr::Binary(
-            BinaryOp::Sub,
-            Box::new(div),
-            Box::new(outer_diffusion),
-        )),
-        Box::new(PdeExpr::Const(0.0)),
+        test_support::binary_expr(BinaryOp::Sub, div, outer_diffusion),
+        PdeExpr::Const(0.0),
     )
 }
 
@@ -143,71 +107,58 @@ fn reference_assembly(resolved: &ResolvedProblem, gamma: f64) -> (Vec<Vec<f64>>,
     let mut rhs = vec![0.0; n_cells];
 
     for face in 0..n_internal {
-        let owner = mesh.owner[face] as usize;
-        let neighbour = mesh.neighbour[face] as usize;
-        let area_vector = geometry.face_area_vectors[face];
-        let area = norm3(area_vector);
-        let distance = norm3(subtract3(
-            geometry.cell_centers[neighbour],
-            geometry.cell_centers[owner],
-        ));
-        let conductance = area / distance * gamma;
-        dense[owner][owner] += conductance;
-        dense[neighbour][neighbour] += conductance;
-        dense[owner][neighbour] -= conductance;
-        dense[neighbour][owner] -= conductance;
-
+        let data = test_support::internal_face_geometry(geometry, face);
+        let conductance = data.area / data.distance * gamma;
+        test_support::prop_support::scatter_diffusion(
+            &mut dense,
+            data.owner,
+            data.neighbour,
+            conductance,
+        );
         if let Some(velocity) = flow {
-            let flux = velocity[0] * area_vector[0]
-                + velocity[1] * area_vector[1]
-                + velocity[2] * area_vector[2];
-            let (positive, negative) = if flux > 0.0 { (flux, 0.0) } else { (0.0, flux) };
-            dense[owner][owner] += positive;
-            dense[owner][neighbour] += negative;
-            dense[neighbour][owner] -= positive;
-            dense[neighbour][neighbour] -= negative;
+            let (positive, negative) =
+                test_support::prop_support::upwind_flux(velocity, data.area_vector);
+            test_support::prop_support::scatter_upwind(
+                &mut dense,
+                data.owner,
+                data.neighbour,
+                positive,
+                negative,
+            );
         }
     }
 
     for patch in &mesh.boundaries {
-        let start = patch.start_face as usize;
-        let end = start + patch.n_faces as usize;
         let binding = resolved
             .region_bindings
             .iter()
             .find(|binding| binding.region == patch.name)
             .expect("resolved problem binds every patch");
+        let start = patch.start_face as usize;
+        let end = start + patch.n_faces as usize;
         for face in start..end {
-            let owner = mesh.owner[face] as usize;
-            let area_vector = geometry.face_area_vectors[face];
-            let area = norm3(area_vector);
+            let data = test_support::boundary_face_geometry(geometry, face);
             match binding.kind {
                 BoundaryKind::Dirichlet => {
-                    let distance = norm3(subtract3(
-                        geometry.face_centers[face],
-                        geometry.cell_centers[owner],
-                    ));
-                    let conductance = area / distance * gamma;
-                    dense[owner][owner] += conductance;
-                    rhs[owner] += conductance * binding.value;
+                    let conductance = data.area / data.distance * gamma;
+                    dense[data.owner][data.owner] += conductance;
+                    rhs[data.owner] += conductance * binding.value;
                 }
                 BoundaryKind::Neumann => {
-                    rhs[owner] -= area * binding.value;
+                    rhs[data.owner] -= data.area * binding.value;
                 }
                 _ => unreachable!("test boundaries use primitive kinds"),
             }
             if let Some(velocity) = flow {
-                let flux = velocity[0] * area_vector[0]
-                    + velocity[1] * area_vector[1]
-                    + velocity[2] * area_vector[2];
-                let (positive, negative) = if flux > 0.0 { (flux, 0.0) } else { (0.0, flux) };
+                let (positive, negative) =
+                    test_support::prop_support::upwind_flux(velocity, data.area_vector);
                 match binding.kind {
                     BoundaryKind::Dirichlet => {
-                        dense[owner][owner] += positive;
-                        rhs[owner] -= negative * binding.value;
+                        dense[data.owner][data.owner] += positive;
+                        rhs[data.owner] -= negative * binding.value;
                     }
                     BoundaryKind::Neumann => {
-                        dense[owner][owner] += positive + negative;
+                        dense[data.owner][data.owner] += positive + negative;
                     }
                     _ => unreachable!("test boundaries use primitive kinds"),
                 }
@@ -216,7 +167,6 @@ fn reference_assembly(resolved: &ResolvedProblem, gamma: f64) -> (Vec<Vec<f64>>,
     }
     (dense, rhs)
 }
-
 fn check_boundary_groups(
     resolved: &ResolvedProblem,
     problem: &DiscreteProblem,
@@ -323,6 +273,21 @@ fn check_against_reference(
     check_boundary_groups(resolved, problem)
 }
 
+fn resolve_advection(
+    kinds: &[bool],
+    values: &[f64],
+    outer: f64,
+    inner: f64,
+    velocity: [f64; 3],
+    cells: [u32; 3],
+) -> ResolvedProblem {
+    let geometry = test_support::box_geometry(cells);
+    let mut model = test_support::advection_model();
+    model.equations[0].residual = nested_advection_residual(outer, inner);
+    let config = make_case(kinds, values, Some(velocity), "T");
+    resolve_problem(model, config, geometry).expect("advection binding must resolve")
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
@@ -351,12 +316,7 @@ proptest! {
         velocity in vector3(),
         cells in cell_dims(),
     ) {
-        let geometry = test_support::box_geometry(cells);
-        let mut model = test_support::advection_model();
-        model.equations[0].residual = nested_advection_residual(outer, inner);
-        let config = make_case(&kinds, &values, Some(velocity), "T");
-        let resolved = resolve_problem(model, config, geometry)
-            .expect("advection binding must resolve");
+        let resolved = resolve_advection(&kinds, &values, outer, inner, velocity, cells);
         let problem = FvmDiscretization
             .discretize(&resolved)
             .expect("advection-diffusion problem must discretize");
@@ -447,14 +407,14 @@ proptest! {
         ],
         cells in cell_dims(),
     ) {
-        let geometry = test_support::box_geometry(cells);
-        let mut model = test_support::advection_model();
-        model.equations[0].residual = nested_advection_residual(outer, inner);
-        let kinds = vec![true; PATCH_NAMES.len()];
-        let values = vec![0.0; PATCH_NAMES.len()];
-        let config = make_case(&kinds, &values, Some([1.0, 0.0, 0.0]), "T");
-        let resolved = resolve_problem(model, config, geometry)
-            .expect("advection binding must resolve");
+        let resolved = resolve_advection(
+            &vec![true; PATCH_NAMES.len()],
+            &vec![0.0; PATCH_NAMES.len()],
+            outer,
+            inner,
+            [1.0, 0.0, 0.0],
+            cells,
+        );
         let err = FvmDiscretization
             .discretize(&resolved)
             .expect_err("non-finite diffusion coefficient must be rejected");
