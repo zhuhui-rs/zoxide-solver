@@ -14,9 +14,7 @@ fn runner_reports_geometry_binding_solve_and_vtk_stage_errors() {
 
     let geometry_dir = unique_temp_dir("geometry");
     let mut mesh: MeshData = generate_hex_box(&HexParams::cube(1)).expect("mesh generation");
-    for value in &mut mesh.nodes.z {
-        *value = 0.0;
-    }
+    mesh.nodes.z.fill(0.0);
     write_mesh_toml_file(geometry_dir.join("cube.toml"), &mesh).expect("write mesh");
     let geometry_case = geometry_dir.join("case.toml");
     fs::write(&geometry_case, valid_case_text(DEFAULT_SOLVER)).expect("write case");

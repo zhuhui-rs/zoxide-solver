@@ -37,9 +37,7 @@ fn lid_cavity_problem(settings: SimpleSettings) -> (ValidatedGeometry, NsDiscret
 
 fn unit_x_fields(problem: &NsDiscreteProblem) -> FlowFields {
     let mut fields = FlowFields::zeros(problem.n_cells);
-    for value in &mut fields.velocity[0] {
-        *value = 1.0;
-    }
+    fields.velocity[0].fill(1.0);
     fields
 }
 
@@ -212,9 +210,7 @@ fn momentum_assembly_uses_shared_under_relaxed_matrix_and_component_rhs() {
         NsDiscreteProblem::build(&geometry, &boundaries, settings).expect("valid problem");
     let mut fields = FlowFields::zeros(problem.n_cells);
     // old velocity contributes under-relaxation source: (1-alpha)/alpha * a_P * u_old
-    for value in &mut fields.velocity[0] {
-        *value = 1.0;
-    }
+    fields.velocity[0].fill(1.0);
     let flux = vec![0.0; problem.n_internal_faces];
     let momentum = problem
         .assemble_momentum(&fields, &flux)
@@ -544,9 +540,7 @@ fn nonuniform_orthogonal_face_weights_use_geometric_interpolation() {
 fn pressure_reference_is_applied_as_uniform_offset_even_on_early_convergence() {
     let (geometry, problem) = uniform_problem([4, 4, 1], [1.0, 0.0, 0.0]);
     let mut fields = unit_x_fields(&problem);
-    for value in &mut fields.pressure {
-        *value = 5.0;
-    }
+    fields.pressure.fill(5.0);
     let solution = SimpleSolve.solve(&problem, &fields).expect("solve");
     assert!(solution.converged);
     assert_eq!(solution.iterations, 1);

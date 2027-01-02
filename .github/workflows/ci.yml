@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: zoxide-solver
+
+    steps:
+      - name: Checkout solver
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: zoxide-solver
+
+      - name: Checkout mesh generation dependency
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: zhuhui-rs/zoxide-mesh-generation
+          ref: 804c396ffd82bfb987ba8a650361ce832518dff8
+          path: zoxide-mesh-generation
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: zoxide-solver -> target
+
+      - name: Show toolchain
+        run: |
+          rustup show
+          rustc --version
+          cargo --version
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Coverage
+        run: cargo llvm-cov --workspace --locked --summary-only --fail-under-lines 98
