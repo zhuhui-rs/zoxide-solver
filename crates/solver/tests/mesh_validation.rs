@@ -273,9 +273,7 @@ fn geometry_rejects_non_finite_coordinates() {
 #[test]
 fn geometry_rejects_zero_area_faces() {
     let mut mesh = cube(1);
-    for value in &mut mesh.nodes.z {
-        *value = 0.0;
-    }
+    mesh.nodes.z.fill(0.0);
     expect_geometry_error(mesh, "area");
 }
 
