@@ -115,6 +115,7 @@ dependencies = [
  "mesh-core",
  "mesh-gen",
  "pde-model",
+ "proptest",
  "solver",
  "test-support",
 ]
