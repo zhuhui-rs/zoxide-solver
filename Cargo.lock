@@ -290,6 +290,7 @@ dependencies = [
  "error-macros",
  "pde-model",
  "proc-macro2",
+ "proptest",
  "quote",
  "syn",
  "test-support",
@@ -306,6 +307,7 @@ dependencies = [
 name = "pde-model"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "test-support",
 ]
 

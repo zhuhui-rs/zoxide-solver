@@ -9,3 +9,4 @@ workspace = true
 
 [dev-dependencies]
 test-support = { path = "../test-support" }
+proptest = "1.12.0"
