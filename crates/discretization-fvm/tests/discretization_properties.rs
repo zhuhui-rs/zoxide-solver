@@ -8,8 +8,8 @@ use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, VectorId};
 use proptest::prelude::*;
 use solver::binding::{resolve_problem, ResolvedProblem};
 use solver::case_config::{
-    BoundaryConfig, BoundaryKind, CaseConfig, FlowConfig, MeshConfig, OutputConfig, SolverConfig,
-    SolverMethod,
+    BoundaryConfig, BoundaryKind, CaseConfig, FlowConfig, MeshConfig, OutputConfig,
+    RoleSolverConfig, SolverMethod, SCALAR_SOLVER_ROLE,
 };
 use solver::mesh::{norm3, subtract3};
 
@@ -57,30 +57,41 @@ fn close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), TestCa
 fn make_case(kinds: &[bool], values: &[f64], flow: Option<[f64; 3]>, field: &str) -> CaseConfig {
     let mut boundaries = BTreeMap::new();
     for (index, name) in PATCH_NAMES.iter().enumerate() {
+        let mut boundary_values = BTreeMap::new();
+        boundary_values.insert(field.to_owned(), values[index]);
         boundaries.insert(
             (*name).to_owned(),
             BoundaryConfig {
-                field: field.to_owned(),
                 kind: if kinds[index] {
                     BoundaryKind::Dirichlet
                 } else {
                     BoundaryKind::Neumann
                 },
-                value: values[index],
+                values: boundary_values,
             },
         );
     }
-    CaseConfig {
-        schema_version: 1,
-        mesh: MeshConfig {
-            path: PathBuf::from("mesh.toml"),
-        },
-        boundaries,
-        solver: SolverConfig {
+    let mut solver = BTreeMap::new();
+    solver.insert(
+        SCALAR_SOLVER_ROLE.to_owned(),
+        RoleSolverConfig {
             method: SolverMethod::Pcg,
             tolerance: 1e-12,
             max_iterations: 1000,
+            relaxation: 1.0,
         },
+    );
+    CaseConfig {
+        schema_version: 2,
+        mesh: MeshConfig {
+            path: PathBuf::from("mesh.toml"),
+        },
+        materials: None,
+        initial: BTreeMap::new(),
+        boundaries,
+        solver,
+        convergence: None,
+        pressure_reference: None,
         output: OutputConfig {
             vtk: PathBuf::from("out.vtk"),
         },
@@ -183,6 +194,7 @@ fn reference_assembly(resolved: &ResolvedProblem, gamma: f64) -> (Vec<Vec<f64>>,
                 BoundaryKind::Neumann => {
                     rhs[owner] -= area * binding.value;
                 }
+                _ => unreachable!("test boundaries use primitive kinds"),
             }
             if let Some(velocity) = flow {
                 let flux = velocity[0] * area_vector[0]
@@ -197,6 +209,7 @@ fn reference_assembly(resolved: &ResolvedProblem, gamma: f64) -> (Vec<Vec<f64>>,
                     BoundaryKind::Neumann => {
                         dense[owner][owner] += positive + negative;
                     }
+                    _ => unreachable!("test boundaries use primitive kinds"),
                 }
             }
         }
@@ -278,7 +291,12 @@ fn check_against_reference(
     prop_assert_eq!(problem.n_cells, n_cells);
     prop_assert_eq!(problem.field_id, FieldId::new(0));
     prop_assert_eq!(&problem.field_name, field_name);
-    prop_assert_eq!(&problem.solver, &resolved.config.solver);
+    let expected_solver = resolved
+        .config
+        .role_solver(SCALAR_SOLVER_ROLE)
+        .expect("test case defines the scalar solver role")
+        .linear_config();
+    prop_assert_eq!(&problem.solver, &expected_solver);
     prop_assert_eq!(pattern.n_rows(), n_cells);
     prop_assert_eq!(
         pattern.nnz(),
