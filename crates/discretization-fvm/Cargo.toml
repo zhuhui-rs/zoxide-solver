@@ -18,3 +18,4 @@ fvm-kernels = { path = "../fvm-kernels" }
 [dev-dependencies]
 mesh-gen.workspace = true
 test-support = { path = "../test-support" }
+proptest = "1.12.0"
