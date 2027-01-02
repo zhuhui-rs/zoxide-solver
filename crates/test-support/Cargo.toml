@@ -8,6 +8,7 @@ publish = false
 workspace = true
 
 [dependencies]
+discretization-fvm = { path = "../discretization-fvm" }
 linalg = { path = "../linalg" }
 mesh-core.workspace = true
 mesh-gen.workspace = true

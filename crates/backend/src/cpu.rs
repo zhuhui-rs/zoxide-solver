@@ -127,6 +127,13 @@ impl<'a, T: Pod> IndexMut<usize> for CpuViewMut<'a, T> {
     }
 }
 
+fn ensure_same_len(expected: usize, actual: usize) -> Result<(), BackendError> {
+    if expected != actual {
+        return Err(BackendError::LengthMismatch { expected, actual });
+    }
+    Ok(())
+}
+
 impl Backend for CpuBackend {
     type Buffer<T: Pod> = CpuBuffer<T>;
     type View<'a, T: Pod> = CpuView<'a, T>;
@@ -144,28 +151,18 @@ impl Backend for CpuBackend {
     }
 
     fn download<T: Pod>(&self, buffer: &Self::Buffer<T>, out: &mut [T]) -> Result<(), Self::Error> {
-        if buffer.len() != out.len() {
-            return Err(BackendError::LengthMismatch {
-                expected: buffer.len(),
-                actual: out.len(),
-            });
-        }
+        ensure_same_len(buffer.len(), out.len())?;
         out.copy_from_slice(&buffer.data);
         Ok(())
     }
 
     fn copy<T: Pod>(
         &self,
-        _queue: &Self::Queue,
-        src: &Self::Buffer<T>,
-        dst: &mut Self::Buffer<T>,
-    ) -> Result<(), Self::Error> {
-        if src.len() != dst.len() {
-            return Err(BackendError::LengthMismatch {
-                expected: src.len(),
-                actual: dst.len(),
-            });
-        }
+        _queue: &CpuQueue,
+        src: &CpuBuffer<T>,
+        dst: &mut CpuBuffer<T>,
+    ) -> Result<(), BackendError> {
+        ensure_same_len(src.len(), dst.len())?;
         dst.data.copy_from_slice(&src.data);
         Ok(())
     }

@@ -56,3 +56,11 @@ fn span_error_generates_span_compile_error_display_and_from_syn() {
     fn assert_std_error<T: std::error::Error>() {}
     assert_std_error::<SampleSpanError>();
 }
+
+#[test]
+fn parse_token_stream_returns_tokens_or_lex_error_text() {
+    let tokens = error_macros::parse_token_stream("let x = 1;").expect("valid tokens");
+    assert!(tokens.to_string().contains("let"));
+    let error = error_macros::parse_token_stream("\"unterminated").expect_err("lex error");
+    assert!(!error.is_empty());
+}

@@ -377,7 +377,7 @@ fn polygon_area_vector(nodes: &NodeCoords, face_nodes: &[u32]) -> [f64; 3] {
     for index in 1..face_nodes.len() - 1 {
         let a = subtract3(node_position(nodes, face_nodes[index]), origin);
         let b = subtract3(node_position(nodes, face_nodes[index + 1]), origin);
-        area = add(area, cross(a, b));
+        area = add(area, cross3(a, b));
     }
     scale(area, 0.5)
 }
@@ -395,12 +395,18 @@ fn scale(a: [f64; 3], factor: f64) -> [f64; 3] {
     [a[0] * factor, a[1] * factor, a[2] * factor]
 }
 
+/// Euclidean norm of a 3D vector.
+pub fn norm3(vector: [f64; 3]) -> f64 {
+    dot3(vector, vector).sqrt()
+}
+
 /// Dot product of two 3D vectors.
 pub fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+/// Cross product of two 3D vectors.
+pub fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],

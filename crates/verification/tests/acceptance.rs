@@ -6,7 +6,7 @@ use discretization_fvm::{
     FvmDiscretization,
 };
 use linalg::{norm, BlockCsrMatrix, BlockCsrPattern};
-use pde_model::{BinaryOp, Equation, FieldId, PdeModel};
+use pde_model::{BinaryOp, FieldId};
 use solver::binding::ResolvedProblem;
 use solver::case_config::CaseConfig;
 use solver::steady::{
@@ -133,16 +133,10 @@ value = 0.0
 
 #[test]
 fn unsupported_model_returns_structured_discretization_error() {
-    let unsupported = PdeModel::new(
+    let unsupported = test_support::single_field_model(
         "unsupported",
-        3,
-        vec![test_support::scalar_field(0, "U")],
-        vec![],
-        vec![],
-        vec![Equation::new(test_support::laplacian_residual_with(
-            BinaryOp::Add,
-            1.0,
-        ))],
+        "U",
+        test_support::laplacian_residual_with(BinaryOp::Add, 1.0),
     );
     let resolved = test_support::resolve_cube(unsupported, standard_case(), 1);
     let err = FvmDiscretization

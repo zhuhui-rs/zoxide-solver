@@ -8,17 +8,13 @@ use pde_dsl::advection_diffusion;
 use pde_model::PdeModel;
 use solver::binding::{resolve_problem, ResolvedProblem};
 use solver::case_config::CaseConfig;
-use solver::mesh::{subtract3, ValidatedGeometry};
+use solver::mesh::{norm3, subtract3, ValidatedGeometry};
 use solver::steady::{SteadyLinearSolve, SteadySolution};
 
 const PE: f64 = 10.0;
 
 fn analytic(x: f64) -> f64 {
     ((PE * x).exp() - 1.0) / (PE.exp() - 1.0)
-}
-
-fn norm3(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 const REVERSED_BOUNDARIES: &str = r#"[boundaries.right]

@@ -1,6 +1,6 @@
 //! Steady linear solve strategy layered above DiscreteProblem-like inputs.
 
-use linalg::{solve_bicgstab, solve_pcg, BicgstabOptions, BlockCsrMatrix, PcgOptions};
+use linalg::{solve_bicgstab, solve_pcg, BicgstabOptions, BlockCsrMatrix, LinAlgError, PcgOptions};
 
 use crate::case_config::{SolverConfig, SolverMethod};
 
@@ -26,6 +26,10 @@ error_macros::define_message_error! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct SolveError;
     pub(crate) fn new;
+}
+
+fn map_solve_error(error: LinAlgError) -> SolveError {
+    SolveError::new(format!("linear solve failed: {}", error.message()))
 }
 
 /// Solution strategy contract accepting a minimal steady linear problem.
@@ -57,36 +61,31 @@ impl SteadyLinearSolve {
         rhs: &[f64],
         solver_config: &SolverConfig,
     ) -> Result<SteadySolution, SolveError> {
-        let solved = match solver_config.method {
-            SolverMethod::Pcg => {
-                let options =
-                    PcgOptions::new(solver_config.tolerance, solver_config.max_iterations);
-                let pcg = solve_pcg(matrix, rhs, None, options).map_err(|error| {
-                    SolveError::new(format!("linear solve failed: {}", error.message()))
-                })?;
-                SteadySolution {
-                    values: pcg.solution,
-                    iterations: pcg.iterations,
-                    residual_norm: pcg.residual_norm,
-                    residual_history: pcg.residual_history,
-                    converged: pcg.converged,
-                }
-            }
-            SolverMethod::Bicgstab => {
-                let options =
-                    BicgstabOptions::new(solver_config.tolerance, solver_config.max_iterations);
-                let bicgstab = solve_bicgstab(matrix, rhs, None, options).map_err(|error| {
-                    SolveError::new(format!("linear solve failed: {}", error.message()))
-                })?;
-                SteadySolution {
-                    values: bicgstab.solution,
-                    iterations: bicgstab.iterations,
-                    residual_norm: bicgstab.residual_norm,
-                    residual_history: bicgstab.residual_history,
-                    converged: bicgstab.converged,
-                }
-            }
-        };
-        Ok(solved)
+        let (values, iterations, residual_norm, residual_history, converged) =
+            match solver_config.method {
+                SolverMethod::Pcg => solve_pcg(
+                    matrix,
+                    rhs,
+                    None,
+                    PcgOptions::new(solver_config.tolerance, solver_config.max_iterations),
+                )
+                .map_err(map_solve_error)?
+                .into_parts(),
+                SolverMethod::Bicgstab => solve_bicgstab(
+                    matrix,
+                    rhs,
+                    None,
+                    BicgstabOptions::new(solver_config.tolerance, solver_config.max_iterations),
+                )
+                .map_err(map_solve_error)?
+                .into_parts(),
+            };
+        Ok(SteadySolution {
+            values,
+            iterations,
+            residual_norm,
+            residual_history,
+            converged,
+        })
     }
 }

@@ -13,7 +13,7 @@ use linalg::{BlockCsrMatrix, BlockCsrPattern};
 use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, PdeModel, VectorId};
 use solver::binding::ResolvedProblem;
 use solver::case_config::{BoundaryKind, SolverConfig};
-use solver::mesh::subtract3;
+use solver::mesh::{norm3, subtract3, ValidatedGeometry};
 
 use crate::boundary::{BoundaryGroup, ColoredBoundaryGroup};
 
@@ -132,11 +132,9 @@ impl FvmDiscretization {
             })
             .collect();
 
-        let mut owner_internal = Vec::with_capacity(n_internal);
-        let mut neighbour_internal = Vec::with_capacity(n_internal);
+        let [mut owner_internal, mut neighbour_internal, mut owner_offdiag_slot, mut neighbour_offdiag_slot]: [Vec<usize>; 4] =
+            std::array::from_fn(|_| Vec::with_capacity(n_internal));
         let mut conductance_internal = Vec::with_capacity(n_internal);
-        let mut owner_offdiag_slot = Vec::with_capacity(n_internal);
-        let mut neighbour_offdiag_slot = Vec::with_capacity(n_internal);
         for face in 0..n_internal {
             let owner = mesh.owner[face] as usize;
             let neighbour = mesh.neighbour[face] as usize;
@@ -240,27 +238,8 @@ impl FvmDiscretization {
         }
 
         if let Some(velocity) = velocity {
-            let [ux, uy, uz] = velocity;
-            let mut area_x = Vec::with_capacity(n_internal);
-            let mut area_y = Vec::with_capacity(n_internal);
-            let mut area_z = Vec::with_capacity(n_internal);
-            for face in 0..n_internal {
-                let area = geometry.face_area_vectors[face];
-                area_x.push(area[0]);
-                area_y.push(area[1]);
-                area_z.push(area[2]);
-            }
-            let mut phi_internal = vec![0.0; n_internal];
-            mass_flux_internal_faces(
-                0..n_internal,
-                &area_x,
-                &area_y,
-                &area_z,
-                &mut phi_internal,
-                ux,
-                uy,
-                uz,
-            );
+            let phi_internal =
+                face_mass_flux(geometry, 0, n_internal, velocity, mass_flux_internal_faces);
             assemble_convection_internal_faces__first_order_upwind(
                 0..n_internal,
                 &owner_internal,
@@ -272,26 +251,12 @@ impl FvmDiscretization {
                 &mut values,
             );
 
-            let n_boundary = mesh.owner.len() - n_internal;
-            let mut area_x = Vec::with_capacity(n_boundary);
-            let mut area_y = Vec::with_capacity(n_boundary);
-            let mut area_z = Vec::with_capacity(n_boundary);
-            for face in n_internal..mesh.owner.len() {
-                let area = geometry.face_area_vectors[face];
-                area_x.push(area[0]);
-                area_y.push(area[1]);
-                area_z.push(area[2]);
-            }
-            let mut phi_boundary = vec![0.0; n_boundary];
-            mass_flux_boundary_faces(
-                0..n_boundary,
-                &area_x,
-                &area_y,
-                &area_z,
-                &mut phi_boundary,
-                ux,
-                uy,
-                uz,
+            let phi_boundary = face_mass_flux(
+                geometry,
+                n_internal,
+                mesh.owner.len(),
+                velocity,
+                mass_flux_boundary_faces,
             );
             for colored in &boundary_groups {
                 let group = &colored.group;
@@ -528,6 +493,25 @@ impl GroupBuilder {
     }
 }
 
-fn norm3(vector: [f64; 3]) -> f64 {
-    (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt()
+type MassFluxKernel = fn(std::ops::Range<usize>, &[f64], &[f64], &[f64], &mut [f64], f64, f64, f64);
+
+fn face_mass_flux(
+    geometry: &ValidatedGeometry,
+    start: usize,
+    end: usize,
+    velocity: [f64; 3],
+    kernel: MassFluxKernel,
+) -> Vec<f64> {
+    let count = end - start;
+    let [mut area_x, mut area_y, mut area_z]: [Vec<f64>; 3] =
+        std::array::from_fn(|_| Vec::with_capacity(count));
+    for area in &geometry.face_area_vectors[start..end] {
+        area_x.push(area[0]);
+        area_y.push(area[1]);
+        area_z.push(area[2]);
+    }
+    let mut phi = vec![0.0; count];
+    let [ux, uy, uz] = velocity;
+    kernel(0..count, &area_x, &area_y, &area_z, &mut phi, ux, uy, uz);
+    phi
 }

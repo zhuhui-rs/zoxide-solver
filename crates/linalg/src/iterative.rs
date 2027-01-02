@@ -2,6 +2,51 @@
 
 use crate::{axpy, dot, norm, scale, BlockCsrMatrix, LinAlgError};
 
+macro_rules! define_solution {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct $name {
+            pub solution: Vec<f64>,
+            pub iterations: usize,
+            pub residual_norm: f64,
+            pub residual_history: Vec<f64>,
+            pub converged: bool,
+        }
+
+        impl $name {
+            pub(crate) fn from_state(
+                solution: Vec<f64>,
+                iterations: usize,
+                residual_norm: f64,
+                residual_history: Vec<f64>,
+                converged: bool,
+            ) -> Self {
+                Self {
+                    solution,
+                    iterations,
+                    residual_norm,
+                    residual_history,
+                    converged,
+                }
+            }
+
+            /// Consume the solution into its public fields.
+            pub fn into_parts(self) -> (Vec<f64>, usize, f64, Vec<f64>, bool) {
+                (
+                    self.solution,
+                    self.iterations,
+                    self.residual_norm,
+                    self.residual_history,
+                    self.converged,
+                )
+            }
+        }
+    };
+}
+
+pub(crate) use define_solution;
+
 /// Diagonal entry acceptance rule for Jacobi preconditioning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiagonalRequirement {
