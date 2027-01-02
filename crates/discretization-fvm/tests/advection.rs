@@ -3,19 +3,22 @@ use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, PdeModel, VectorId};
 use solver::binding::{resolve_problem, ResolvedProblem};
 
 const UNIFORM_FLOW_BOUNDARIES: &str = r#"[boundaries.left]
-field = "T"
 kind = "dirichlet"
-value = 1.0
+
+[boundaries.left.values]
+T = 1.0
 
 [boundaries.right]
-field = "T"
 kind = "neumann"
-value = 0.0
+
+[boundaries.right.values]
+T = 0.0
 
 [boundaries.other]
-field = "T"
 kind = "neumann"
-value = 0.0"#;
+
+[boundaries.other.values]
+T = 0.0"#;
 
 fn laplacian_of(field: FieldId) -> PdeExpr {
     PdeExpr::Call(OperatorId::Laplacian, vec![PdeExpr::FieldRef(field)])

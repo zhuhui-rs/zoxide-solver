@@ -104,37 +104,42 @@ The case file points to `mesh.toml` relative to the case directory. Example
 (Laplace):
 
 ~~~toml
-schema_version = 1
+schema_version = 2
 
 [mesh]
 path = "mesh.toml"
 
 [boundaries.left]
-field = "U"
 kind = "dirichlet"
-value = 1.0
+
+[boundaries.left.values]
+U = 1.0
 
 [boundaries.right]
-field = "U"
 kind = "dirichlet"
-value = 0.0
+
+[boundaries.right.values]
+U = 0.0
 
 [boundaries.other]
-field = "U"
 kind = "neumann"
-value = 0.0
 
-[solver]
+[boundaries.other.values]
+U = 0.0
+
+[solver.scalar]
 method = "pcg"
 tolerance = 1e-12
 max_iterations = 1000
+relaxation = 1.0
 
 [output]
 vtk = "out/laplace.vtk"
 ~~~
 
 For advection–diffusion, add `[flow] velocity = [1.0, 0.0, 0.0]` and use
-`method = "bicgstab"`.
+`method = "bicgstab"` in `[solver.scalar]`. Schema v1 case files are rejected
+with an explicit version error.
 
 `other` is the reserved catch-all region; all other boundary keys must match
 mesh boundary patch names. Unknown keys are rejected. The runner prints

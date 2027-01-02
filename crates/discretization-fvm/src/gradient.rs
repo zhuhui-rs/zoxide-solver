@@ -177,7 +177,6 @@ fn singular_error(cell: usize) -> GradientError {
     ))
 }
 
-
 fn unit_vector(d: [f64; 3]) -> Option<[f64; 3]> {
     let norm_sq = dot3(d, d);
     if norm_sq > 0.0 && norm_sq.is_finite() {

@@ -22,19 +22,22 @@ fn norm3(v: [f64; 3]) -> f64 {
 }
 
 const REVERSED_BOUNDARIES: &str = r#"[boundaries.right]
-field = "T"
 kind = "dirichlet"
-value = 1.0
+
+[boundaries.right.values]
+T = 1.0
 
 [boundaries.left]
-field = "T"
 kind = "neumann"
-value = 0.0
+
+[boundaries.left.values]
+T = 0.0
 
 [boundaries.other]
-field = "T"
 kind = "neumann"
-value = 0.0"#;
+
+[boundaries.other.values]
+T = 0.0"#;
 
 fn solve_case(case: CaseConfig, cells: [u32; 3]) -> (SteadySolution, ValidatedGeometry) {
     let resolved: ResolvedProblem = resolve_problem(

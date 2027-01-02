@@ -85,19 +85,22 @@ fn model_and_case_variants_run_without_changing_fvm_code() {
     let renamed_field_case = case_config(
         r#"
 [boundaries.left]
-field = "Phi"
 kind = "dirichlet"
-value = 2.5
+
+[boundaries.left.values]
+Phi = 2.5
 
 [boundaries.right]
-field = "Phi"
 kind = "dirichlet"
-value = 0.0
+
+[boundaries.right.values]
+Phi = 0.0
 
 [boundaries.other]
-field = "Phi"
 kind = "neumann"
-value = 0.0
+
+[boundaries.other.values]
+Phi = 0.0
 "#,
     );
     let resolved = test_support::resolve_cube(
@@ -186,7 +189,11 @@ impl Discretization for IdentityDiscretization {
             matrix: BlockCsrMatrix::with_values(pattern, values).expect("identity matrix"),
             rhs: vec![2.0; n_cells],
             boundary_groups: vec![],
-            solver: resolved.config.solver.clone(),
+            solver: resolved
+                .config
+                .role_solver(solver::case_config::SCALAR_SOLVER_ROLE)
+                .expect("identity discretization requires [solver.scalar]")
+                .linear_config(),
         })
     }
 }

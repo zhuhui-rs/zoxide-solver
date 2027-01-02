@@ -208,14 +208,16 @@ fn rejects_unsupported_model_equations() {
 }
 
 const T_BOUNDARIES: &str = r#"[boundaries.left]
-field = "T"
 kind = "dirichlet"
-value = 1.0
+
+[boundaries.left.values]
+T = 1.0
 
 [boundaries.other]
-field = "T"
 kind = "neumann"
-value = 0.0"#;
+
+[boundaries.other.values]
+T = 0.0"#;
 
 #[test]
 fn rejects_boundary_bindings_for_a_different_field() {
@@ -346,4 +348,45 @@ fn covers_model_lowering_variants_and_errors() {
     );
     let resolved = resolve(sub_non_laplacian);
     expect_discretization_error(&resolved, "unsupported");
+}
+
+#[test]
+fn rejects_missing_scalar_solver_role_and_physical_boundary_kinds() {
+    let model = test_support::laplace_model_with_field("U");
+    let solver = "[solver.momentum]\nmethod = \"bicgstab\"\ntolerance = 1e-12\nmax_iterations = 100\nrelaxation = 0.7";
+    let case = test_support::parse_case_config(&test_support::case_config_text(
+        "cube.toml",
+        test_support::STANDARD_BOUNDARIES,
+        solver,
+        "out.vtk",
+    ));
+    let resolved = test_support::resolve_cube(model.clone(), case, 1);
+    let err = expect_discretization_error(&resolved, "[solver.scalar]");
+    assert!(
+        err.message().contains("scalar"),
+        "message: {}",
+        err.message()
+    );
+
+    let physical_boundaries = r#"[boundaries.left]
+kind = "wall"
+
+[boundaries.left.values]
+U = 0.0
+
+[boundaries.other]
+kind = "wall"
+
+[boundaries.other.values]
+U = 0.0
+"#;
+    let case = test_support::parse_case_config(&test_support::case_config_text(
+        "cube.toml",
+        physical_boundaries,
+        test_support::DEFAULT_SOLVER_BLOCK,
+        "out.vtk",
+    ));
+    let resolved = test_support::resolve_cube(model, case, 1);
+    let err = expect_discretization_error(&resolved, "not supported");
+    assert!(err.message().contains("wall"), "message: {}", err.message());
 }

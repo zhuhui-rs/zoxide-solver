@@ -3,26 +3,23 @@ use solver::binding::{resolve_problem, BindingError, RegionBinding, RegionMatch,
 use solver::case_config::{BoundaryKind, CaseConfig};
 use solver::mesh::ValidatedGeometry;
 
+const SCALAR_SOLVER: &str =
+    "[solver.scalar]\nmethod = \"pcg\"\ntolerance = 1e-12\nmax_iterations = 100\nrelaxation = 1.0";
+
+fn block(region: &str, kind: &str, field: &str, value: f64) -> String {
+    format!(
+        "[boundaries.{region}]\nkind = \"{kind}\"\n\n[boundaries.{region}.values]\n{field} = {value:?}\n\n"
+    )
+}
+
 fn config_with(boundaries: &str) -> CaseConfig {
     test_support::parse_case_config(&test_support::case_config_text(
         "mesh.toml",
         boundaries,
-        "[solver]\nmethod = \"pcg\"\ntolerance = 1e-12\nmax_iterations = 100",
+        SCALAR_SOLVER,
         "out.vtk",
     ))
 }
-
-const LEFT_AND_OTHER: &str = r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#;
 
 fn expect_binding_error(
     model: PdeModel,
@@ -36,8 +33,13 @@ fn expect_binding_error(
 
 #[test]
 fn binds_named_region_and_matches_remaining_regions_with_other() {
+    let boundaries = format!(
+        "{}{}",
+        block("left", "dirichlet", "U", 1.0),
+        block("other", "neumann", "U", 0.0)
+    );
     let model = test_support::laplace_model();
-    let config = config_with(LEFT_AND_OTHER);
+    let config = config_with(&boundaries);
     let geometry = test_support::cube_geometry(1);
     let expected_volume = geometry.total_volume;
 
@@ -80,24 +82,13 @@ fn binds_named_region_and_matches_remaining_regions_with_other() {
 
 #[test]
 fn named_regions_override_other_catch_all() {
-    let config = config_with(
-        r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.right]
-field = "U"
-kind = "dirichlet"
-value = 0.0
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#,
+    let boundaries = format!(
+        "{}{}{}",
+        block("left", "dirichlet", "U", 1.0),
+        block("right", "dirichlet", "U", 0.0),
+        block("other", "neumann", "U", 0.0)
     );
+    let config = config_with(&boundaries);
     let resolved = resolve_problem(
         test_support::laplace_model(),
         config,
@@ -130,14 +121,7 @@ fn resolves_when_every_mesh_region_has_a_named_condition() {
 
 #[test]
 fn binds_other_catch_all_when_no_named_regions_are_given() {
-    let config = config_with(
-        r#"
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#,
-    );
+    let config = config_with(&block("other", "neumann", "U", 0.0));
     let resolved = resolve_problem(
         test_support::laplace_model(),
         config,
@@ -172,19 +156,12 @@ fn resolves_field_ids_by_name() {
         vec![],
         vec![],
     );
-    let config = config_with(
-        r#"
-[boundaries.left]
-field = "T"
-kind = "dirichlet"
-value = 2.5
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#,
+    let boundaries = format!(
+        "{}{}",
+        block("left", "dirichlet", "T", 2.5),
+        block("other", "neumann", "U", 0.0)
     );
+    let config = config_with(&boundaries);
     let resolved = resolve_problem(model, config, test_support::cube_geometry(1))
         .expect("boundary field lookup must resolve by name");
     assert_eq!(resolved.region_bindings[0].field, FieldId::new(1));
@@ -194,15 +171,60 @@ value = 0.0
 }
 
 #[test]
-fn rejects_missing_boundary_condition_for_mesh_region() {
-    let config = config_with(
-        r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-"#,
+fn binds_multiple_field_values_on_one_region() {
+    let model = PdeModel::new(
+        "two_fields",
+        3,
+        vec![
+            FieldDecl {
+                id: FieldId::new(0),
+                name: "U".to_owned(),
+                kind: FieldKind::Scalar,
+            },
+            FieldDecl {
+                id: FieldId::new(1),
+                name: "T".to_owned(),
+                kind: FieldKind::Scalar,
+            },
+        ],
+        vec![],
+        vec![],
+        vec![],
     );
+    let boundaries = r#"[boundaries.left]
+kind = "dirichlet"
+
+[boundaries.left.values]
+T = 2.0
+U = 1.0
+
+[boundaries.other]
+kind = "neumann"
+
+[boundaries.other.values]
+U = 0.0
+"#;
+    let resolved = resolve_problem(
+        model,
+        config_with(boundaries),
+        test_support::cube_geometry(1),
+    )
+    .expect("multi-value region must resolve");
+    let left: Vec<&RegionBinding> = resolved
+        .region_bindings
+        .iter()
+        .filter(|binding| binding.region == "left")
+        .collect();
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[0].field_name, "T");
+    assert_eq!(left[0].value, 2.0);
+    assert_eq!(left[1].field_name, "U");
+    assert_eq!(left[1].value, 1.0);
+}
+
+#[test]
+fn rejects_missing_boundary_condition_for_mesh_region() {
+    let config = config_with(&block("left", "dirichlet", "U", 1.0));
     let err = expect_binding_error(
         test_support::laplace_model(),
         config,
@@ -218,22 +240,14 @@ value = 1.0
 
 #[test]
 fn rejects_named_boundary_condition_for_unknown_mesh_region() {
-    let config = config_with(
-        r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.topp]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#,
+    let boundaries = format!(
+        "{}{}",
+        block("left", "dirichlet", "U", 1.0),
+        block("topp", "neumann", "U", 0.0)
     );
     let err = expect_binding_error(
         test_support::laplace_model(),
-        config,
+        config_with(&boundaries),
         test_support::cube_geometry(1),
         "unknown",
     );
@@ -242,22 +256,14 @@ value = 0.0
 
 #[test]
 fn rejects_boundary_condition_with_undeclared_field() {
-    let config = config_with(
-        r#"
-[boundaries.left]
-field = "V"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.other]
-field = "U"
-kind = "neumann"
-value = 0.0
-"#,
+    let boundaries = format!(
+        "{}{}",
+        block("left", "dirichlet", "V", 1.0),
+        block("other", "neumann", "U", 0.0)
     );
     let err = expect_binding_error(
         test_support::laplace_model(),
-        config,
+        config_with(&boundaries),
         test_support::cube_geometry(1),
         "undeclared",
     );
@@ -266,22 +272,14 @@ value = 0.0
 
 #[test]
 fn rejects_unused_other_condition_with_undeclared_field() {
-    let config = config_with(
-        r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-
-[boundaries.other]
-field = "missing"
-kind = "neumann"
-value = 0.0
-"#,
+    let boundaries = format!(
+        "{}{}",
+        block("left", "dirichlet", "U", 1.0),
+        block("other", "neumann", "missing", 0.0)
     );
     let err = expect_binding_error(
         test_support::laplace_model(),
-        config,
+        config_with(&boundaries),
         test_support::cube_geometry(1),
         "undeclared",
     );
@@ -294,14 +292,7 @@ value = 0.0
 
 #[test]
 fn binding_error_exposes_message_display_and_std_error() {
-    let config = config_with(
-        r#"
-[boundaries.left]
-field = "U"
-kind = "dirichlet"
-value = 1.0
-"#,
-    );
+    let config = config_with(&block("left", "dirichlet", "U", 1.0));
     let err = resolve_problem(
         test_support::laplace_model(),
         config,
