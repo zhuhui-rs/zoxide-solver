@@ -161,6 +161,7 @@ fn bicgstab_converges_at_s_stage_for_identity_like_system() {
 fn bicgstab_converges_after_full_t_stage() {
     let (matrix, rhs) = nonsym_system();
     let result = solve(&matrix, &rhs, None, BicgstabOptions::new(0.1, 10));
+    assert!(result.converged);
     assert_eq!(result.iterations, 1);
     assert_eq!(result.residual_history.len(), 2);
 }

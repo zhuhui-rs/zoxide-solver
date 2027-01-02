@@ -233,6 +233,7 @@ fn rejects_boundary_condition_with_undeclared_field() {
         boundary_block("other", "U", "neumann", 0.0)
     );
     let err = expect_case_error(&config, "undeclared");
+    assert!(err.message().contains('V'), "message: {}", err.message());
     test_support::assert_error_contains!(err, "v");
 }
 
