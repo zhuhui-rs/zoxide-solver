@@ -56,11 +56,12 @@ pub fn resolve_problem(
         .collect();
 
     for (name, boundary) in &config.boundaries {
-        if !field_ids.contains_key(boundary.field.as_str()) {
-            return Err(BindingError::new(format!(
-                "boundary `{name}` references undeclared field `{}`",
-                boundary.field
-            )));
+        for field_name in boundary.values.keys() {
+            if !field_ids.contains_key(field_name.as_str()) {
+                return Err(BindingError::new(format!(
+                    "boundary `{name}` references undeclared field `{field_name}`"
+                )));
+            }
         }
     }
 
@@ -91,15 +92,17 @@ pub fn resolve_problem(
                 patch.name
             )));
         };
-        let field = field_ids[boundary.field.as_str()];
-        region_bindings.push(RegionBinding {
-            region: patch.name.clone(),
-            field,
-            field_name: boundary.field.clone(),
-            kind: boundary.kind,
-            value: boundary.value,
-            matched_by,
-        });
+        for (field_name, &value) in &boundary.values {
+            let field = field_ids[field_name.as_str()];
+            region_bindings.push(RegionBinding {
+                region: patch.name.clone(),
+                field,
+                field_name: field_name.clone(),
+                kind: boundary.kind,
+                value,
+                matched_by,
+            });
+        }
     }
 
     Ok(ResolvedProblem {

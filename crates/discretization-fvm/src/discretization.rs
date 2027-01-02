@@ -115,7 +115,25 @@ impl FvmDiscretization {
                     binding.region, binding.field_name, field_name
                 )));
             }
+            if !matches!(
+                binding.kind,
+                BoundaryKind::Dirichlet | BoundaryKind::Neumann
+            ) {
+                return Err(DiscretizationError::new(format!(
+                    "boundary kind `{}` is not supported by scalar FVM discretization",
+                    binding.kind.as_str()
+                )));
+            }
         }
+        let scalar_solver = resolved
+            .config
+            .role_solver(solver::case_config::SCALAR_SOLVER_ROLE)
+            .ok_or_else(|| {
+                DiscretizationError::new(
+                    "case config must define [solver.scalar] for scalar discretization",
+                )
+            })?
+            .linear_config();
         let velocity = if lowered.convection.is_some() {
             let flow = resolved.config.flow.ok_or_else(|| {
                 DiscretizationError::new("model requires [flow] velocity for the convection term")
@@ -183,22 +201,19 @@ impl FvmDiscretization {
             for face in start..end {
                 let owner = mesh.owner[face] as usize;
                 let area = norm3(geometry.face_area_vectors[face]);
-                match binding.kind {
-                    BoundaryKind::Dirichlet => {
-                        let distance = norm3(subtract3(
-                            geometry.face_centers[face],
-                            geometry.cell_centers[owner],
-                        ));
-                        dirichlet.push(
-                            face,
-                            owner,
-                            binding.value,
-                            area / distance * lowered.diffusion_gamma,
-                        );
-                    }
-                    BoundaryKind::Neumann => {
-                        neumann.push(face, owner, binding.value, area);
-                    }
+                if binding.kind == BoundaryKind::Dirichlet {
+                    let distance = norm3(subtract3(
+                        geometry.face_centers[face],
+                        geometry.cell_centers[owner],
+                    ));
+                    dirichlet.push(
+                        face,
+                        owner,
+                        binding.value,
+                        area / distance * lowered.diffusion_gamma,
+                    );
+                } else {
+                    neumann.push(face, owner, binding.value, area);
                 }
             }
         }
@@ -226,8 +241,8 @@ impl FvmDiscretization {
         for colored in &boundary_groups {
             let group = &colored.group;
             let range = 0..group.face_ids.len();
-            match group.kind {
-                BoundaryKind::Dirichlet => assemble_dirichlet_boundary(
+            if group.kind == BoundaryKind::Dirichlet {
+                assemble_dirichlet_boundary(
                     range,
                     &group.owner_cells,
                     &group.coefficients,
@@ -235,14 +250,15 @@ impl FvmDiscretization {
                     &diag_slot,
                     &mut values,
                     &mut rhs,
-                ),
-                BoundaryKind::Neumann => assemble_neumann_boundary(
+                );
+            } else {
+                assemble_neumann_boundary(
                     range,
                     &group.owner_cells,
                     &group.coefficients,
                     &group.values,
                     &mut rhs,
-                ),
+                );
             }
         }
 
@@ -274,27 +290,24 @@ impl FvmDiscretization {
                     .iter()
                     .map(|face| phi_boundary[face - n_internal])
                     .collect();
-                match group.kind {
-                    BoundaryKind::Dirichlet => {
-                        assemble_convection_boundary_faces__first_order_upwind(
-                            0..group.face_ids.len(),
-                            &group.owner_cells,
-                            &phi_group,
-                            &group.values,
-                            &diag_slot,
-                            &mut values,
-                            &mut rhs,
-                        )
-                    }
-                    BoundaryKind::Neumann => {
-                        assemble_convection_neumann_boundary_faces__first_order_upwind(
-                            0..group.face_ids.len(),
-                            &group.owner_cells,
-                            &phi_group,
-                            &diag_slot,
-                            &mut values,
-                        )
-                    }
+                if group.kind == BoundaryKind::Dirichlet {
+                    assemble_convection_boundary_faces__first_order_upwind(
+                        0..group.face_ids.len(),
+                        &group.owner_cells,
+                        &phi_group,
+                        &group.values,
+                        &diag_slot,
+                        &mut values,
+                        &mut rhs,
+                    );
+                } else {
+                    assemble_convection_neumann_boundary_faces__first_order_upwind(
+                        0..group.face_ids.len(),
+                        &group.owner_cells,
+                        &phi_group,
+                        &diag_slot,
+                        &mut values,
+                    );
                 }
             }
         }
@@ -308,7 +321,7 @@ impl FvmDiscretization {
             matrix,
             rhs,
             boundary_groups,
-            solver: resolved.config.solver.clone(),
+            solver: scalar_solver,
         })
     }
 }

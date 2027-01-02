@@ -63,6 +63,11 @@ pub fn run_case(
     let n_cells = problem.n_cells;
     let geometry = resolved.geometry;
 
+    let method_name = match problem.solver.method {
+        solver::case_config::SolverMethod::Pcg => "pcg",
+        solver::case_config::SolverMethod::Bicgstab => "bicgstab",
+    };
+
     let mut context = SolverContext::new(geometry);
     context
         .set_field(Field {
@@ -75,10 +80,6 @@ pub fn run_case(
         .set_linear_system(problem.matrix, problem.rhs, problem.solver)
         .expect("discretized linear system matches context cell count");
 
-    let method_name = match resolved.config.solver.method {
-        solver::case_config::SolverMethod::Pcg => "pcg",
-        solver::case_config::SolverMethod::Bicgstab => "bicgstab",
-    };
     let solution = {
         let view = context
             .linear_problem()

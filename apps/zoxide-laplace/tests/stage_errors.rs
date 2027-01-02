@@ -30,7 +30,7 @@ fn runner_reports_geometry_binding_solve_and_vtk_stage_errors() {
 
     let binding_case = write_case(
         &dir,
-        &valid_case_text(DEFAULT_SOLVER).replace("field = \"U\"", "field = \"V\""),
+        &valid_case_text(DEFAULT_SOLVER).replace("U = ", "V = "),
     );
     let err = run_laplace_case(&binding_case).expect_err("binding error must fail");
     assert!(
@@ -44,20 +44,22 @@ fn runner_reports_geometry_binding_solve_and_vtk_stage_errors() {
         generate_hex_box(&HexParams::cube(1)).expect("single cell mesh generation");
     write_mesh_toml_file(solve_dir.join("cube.toml"), &single_cell).expect("write mesh");
     let neumann_only = r#"
-schema_version = 1
+schema_version = 2
 
 [mesh]
 path = "cube.toml"
 
 [boundaries.other]
-field = "U"
 kind = "neumann"
-value = 1.0
 
-[solver]
+[boundaries.other.values]
+U = 1.0
+
+[solver.scalar]
 method = "pcg"
 tolerance = 1e-12
 max_iterations = 100
+relaxation = 1.0
 
 [output]
 vtk = "out.vtk"

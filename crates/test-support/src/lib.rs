@@ -206,78 +206,92 @@ pub fn sample_model() -> PdeModel {
 
 /// Standard left/right Dirichlet plus catch-all Neumann boundaries.
 pub const STANDARD_BOUNDARIES: &str = r#"[boundaries.left]
-field = "U"
 kind = "dirichlet"
-value = 1.0
+
+[boundaries.left.values]
+U = 1.0
 
 [boundaries.right]
-field = "U"
 kind = "dirichlet"
-value = 0.0
+
+[boundaries.right.values]
+U = 0.0
 
 [boundaries.other]
-field = "U"
 kind = "neumann"
-value = 0.0"#;
+
+[boundaries.other.values]
+U = 0.0"#;
 
 /// Explicit boundary conditions for all six cube regions.
 pub const SIX_REGIONS_BOUNDARIES: &str = r#"[boundaries.left]
-field = "U"
 kind = "dirichlet"
-value = 1.0
+
+[boundaries.left.values]
+U = 1.0
 
 [boundaries.right]
-field = "U"
 kind = "dirichlet"
-value = 0.0
+
+[boundaries.right.values]
+U = 0.0
 
 [boundaries.bottom]
-field = "U"
 kind = "neumann"
-value = 0.0
+
+[boundaries.bottom.values]
+U = 0.0
 
 [boundaries.top]
-field = "U"
 kind = "neumann"
-value = 0.0
+
+[boundaries.top.values]
+U = 0.0
 
 [boundaries.back]
-field = "U"
 kind = "neumann"
-value = 0.0
+
+[boundaries.back.values]
+U = 0.0
 
 [boundaries.front]
-field = "U"
 kind = "neumann"
-value = 0.0"#;
+
+[boundaries.front.values]
+U = 0.0"#;
 
 /// Default PCG solver block with tolerance 1e-12 and 1000 iterations.
-pub const DEFAULT_SOLVER_BLOCK: &str = r#"[solver]
+pub const DEFAULT_SOLVER_BLOCK: &str = r#"[solver.scalar]
 method = "pcg"
 tolerance = 1e-12
-max_iterations = 1000"#;
+max_iterations = 1000
+relaxation = 1.0"#;
 
 /// Bicgstab solver block used by advection-diffusion cases.
-pub const BICGSTAB_SOLVER_BLOCK: &str = r#"[solver]
+pub const BICGSTAB_SOLVER_BLOCK: &str = r#"[solver.scalar]
 method = "bicgstab"
 tolerance = 1e-12
-max_iterations = 1000"#;
+max_iterations = 1000
+relaxation = 1.0"#;
 
 /// Standard boundaries for the advection-diffusion duct case.
 pub const ADVECTION_BOUNDARIES: &str = r#"[boundaries.left]
-field = "T"
 kind = "dirichlet"
-value = 0.0
+
+[boundaries.left.values]
+T = 0.0
 
 [boundaries.right]
-field = "T"
 kind = "dirichlet"
-value = 1.0
+
+[boundaries.right.values]
+T = 1.0
 
 [boundaries.other]
-field = "T"
 kind = "neumann"
-value = 0.0"#;
+
+[boundaries.other.values]
+T = 0.0"#;
 
 /// Build a CaseConfig TOML document without duplicating section templates.
 pub fn case_config_text(
@@ -288,7 +302,7 @@ pub fn case_config_text(
 ) -> String {
     format!(
         r#"
-schema_version = 1
+schema_version = 2
 
 [mesh]
 path = "{mesh_path}"
@@ -325,7 +339,7 @@ pub fn advection_case_text(
     };
     format!(
         r#"
-schema_version = 1
+schema_version = 2
 
 [mesh]
 path = "cube.toml"

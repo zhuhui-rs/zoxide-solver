@@ -97,10 +97,11 @@ fn runner_reports_missing_or_invalid_case_and_mesh_files() {
 fn runner_reports_non_converged_pcg() {
     let dir = unique_temp_dir("noconv");
     let solver = r#"
-[solver]
+[solver.scalar]
 method = "pcg"
 tolerance = 1e-30
 max_iterations = 1
+relaxation = 1.0
 "#;
     let case_path = write_case(&dir, &valid_case_text(solver));
     let err = run_laplace_case(&case_path).expect_err("non-converged run must fail");
@@ -112,10 +113,11 @@ max_iterations = 1
 fn runner_reports_non_converged_bicgstab_by_method_name() {
     let dir = unique_temp_dir("noconv-bicgstab");
     let solver = r#"
-[solver]
+[solver.scalar]
 method = "bicgstab"
 tolerance = 1e-30
 max_iterations = 1
+relaxation = 1.0
 "#;
     let case_path = write_case(&dir, &valid_case_text(solver));
     let err = run_laplace_case(&case_path).expect_err("non-converged run must fail");
