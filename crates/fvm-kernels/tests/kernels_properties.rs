@@ -20,6 +20,7 @@ use proptest::strategy::BoxedStrategy;
 
 mod common;
 use common::{BoundaryKernel, InternalKernel, NeumannKernel};
+use test_support::prop_support::close;
 
 const N_CELLS: usize = 4;
 
@@ -216,21 +217,6 @@ fn wls_case() -> BoxedStrategy<(
                 .boxed()
         })
         .boxed()
-}
-
-fn close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), TestCaseError> {
-    let error = (actual - expected).abs();
-    let bound = tol * (1.0 + expected.abs());
-    prop_assert!(
-        error <= bound,
-        "{}: got {}, expected {}, error {} > {}",
-        label,
-        actual,
-        expected,
-        error,
-        bound
-    );
-    Ok(())
 }
 
 fn all_close(actual: &[f64], expected: &[f64], tol: f64, label: &str) -> Result<(), TestCaseError> {

@@ -7,10 +7,12 @@ use discretization_fvm::{
     SimpleSettings, SimpleSolve,
 };
 use proptest::prelude::*;
-use solver::case_config::{SolverConfig, SolverMethod};
 use solver::mesh::{norm3, subtract3, ValidatedGeometry};
+use test_support::prop_support::{
+    close, positive_factor, scatter_diffusion, scatter_upwind, small_f64, split_upwind,
+    upwind_flux, PATCH_NAMES,
+};
 
-const PATCH_NAMES: [&str; 6] = ["left", "right", "bottom", "top", "back", "front"];
 const MAX_CELLS: usize = 8;
 const MAX_INTERNAL_FACES: usize = 12;
 
@@ -27,17 +29,9 @@ type MomentumCase = (Vec<[f64; 3]>, [u32; 3], FlowFields, Vec<f64>, Params);
 type PressureCase = (Vec<[f64; 3]>, [u32; 3], Vec<f64>, Vec<f64>, Params, usize);
 type UniformCase = ([u32; 3], [f64; 3], f64, f64, Params, usize);
 
-fn small_f64() -> impl Strategy<Value = f64> {
-    (-100i64..=100).prop_map(|value| value as f64 / 4.0)
-}
-
 fn velocity3() -> impl Strategy<Value = [f64; 3]> {
     (-8i64..=8, -8i64..=8, -8i64..=8)
         .prop_map(|(x, y, z)| [x as f64 / 8.0, y as f64 / 8.0, z as f64 / 8.0])
-}
-
-fn positive_factor() -> impl Strategy<Value = f64> {
-    (1i64..=8).prop_map(|value| value as f64 / 4.0)
 }
 
 fn params() -> impl Strategy<Value = Params> {
@@ -125,21 +119,6 @@ fn uniform_case() -> impl Strategy<Value = UniformCase> {
     )
 }
 
-fn close(actual: f64, expected: f64, tol: f64, label: &str) -> Result<(), TestCaseError> {
-    let error = (actual - expected).abs();
-    let bound = tol * (1.0 + expected.abs());
-    prop_assert!(
-        error <= bound,
-        "{}: got {}, expected {}, error {} > {}",
-        label,
-        actual,
-        expected,
-        error,
-        bound
-    );
-    Ok(())
-}
-
 fn fields_for(fields: &FlowFields, n_cells: usize) -> FlowFields {
     FlowFields {
         velocity: [
@@ -174,40 +153,20 @@ fn make_boundaries(velocities: &[[f64; 3]]) -> BTreeMap<String, FlowPatchBoundar
 
 fn make_settings(params: Params, pressure_reference: PressureReference) -> SimpleSettings {
     let (density, viscosity, velocity_relaxation) = params;
-    SimpleSettings {
-        density,
-        viscosity,
-        velocity_relaxation,
-        pressure_relaxation: 0.3,
-        momentum_tolerance: 1e-4,
-        continuity_tolerance: 1e-6,
-        continuity_absolute_tolerance: 1e-10,
-        max_iterations: 200,
-        pressure_reference: Some(pressure_reference),
-        momentum_solver: SolverConfig {
-            method: SolverMethod::Bicgstab,
-            tolerance: 1e-12,
-            max_iterations: 2000,
-        },
-        pressure_solver: SolverConfig {
-            method: SolverMethod::Pcg,
-            tolerance: 1e-12,
-            max_iterations: 2000,
-        },
-    }
+    let mut settings = test_support::simple_settings();
+    settings.density = density;
+    settings.viscosity = viscosity;
+    settings.velocity_relaxation = velocity_relaxation;
+    settings.pressure_reference = Some(pressure_reference);
+    settings
 }
-
 fn face_weight(geometry: &ValidatedGeometry, face: usize) -> f64 {
-    let mesh = &geometry.topology.mesh;
-    let owner = mesh.owner[face] as usize;
-    let neighbour = mesh.neighbour[face] as usize;
-    let owner_to_face = norm3(subtract3(
-        geometry.face_centers[face],
-        geometry.cell_centers[owner],
-    ));
+    let data = test_support::internal_face_geometry(geometry, face);
+    let face_center = geometry.face_centers[face];
+    let owner_to_face = norm3(subtract3(face_center, geometry.cell_centers[data.owner]));
     let face_to_neighbour = norm3(subtract3(
-        geometry.cell_centers[neighbour],
-        geometry.face_centers[face],
+        geometry.cell_centers[data.neighbour],
+        face_center,
     ));
     let total = owner_to_face + face_to_neighbour;
     if total > 0.0 {
@@ -230,36 +189,29 @@ fn reference_rhie_chow(
     gradient: &CellGradient,
     d_momentum: &[f64],
 ) -> ReferenceRhie {
-    let mesh = &geometry.topology.mesh;
     let n_internal = geometry.topology.n_internal_faces;
     let mut face_d = vec![0.0; n_internal];
     let mut face_g = vec![0.0; n_internal];
     let mut internal_flux = vec![0.0; n_internal];
     for face in 0..n_internal {
-        let owner = mesh.owner[face] as usize;
-        let neighbour = mesh.neighbour[face] as usize;
-        let area_vector = geometry.face_area_vectors[face];
-        let area = norm3(area_vector);
-        let distance = norm3(subtract3(
-            geometry.cell_centers[neighbour],
-            geometry.cell_centers[owner],
-        ));
+        let data = test_support::internal_face_geometry(geometry, face);
         let weight = face_weight(geometry, face);
         let other = 1.0 - weight;
-        let d_face = weight * d_momentum[owner] + other * d_momentum[neighbour];
-        let g = density * d_face * area / distance;
+        let d_face = weight * d_momentum[data.owner] + other * d_momentum[data.neighbour];
+        let g = density * d_face * data.area / data.distance;
         face_d[face] = d_face;
         face_g[face] = g;
-        let ubx = weight * fields.velocity[0][owner] + other * fields.velocity[0][neighbour];
-        let uby = weight * fields.velocity[1][owner] + other * fields.velocity[1][neighbour];
-        let ubz = weight * fields.velocity[2][owner] + other * fields.velocity[2][neighbour];
-        let gpx = weight * gradient.x[owner] + other * gradient.x[neighbour];
-        let gpy = weight * gradient.y[owner] + other * gradient.y[neighbour];
-        let gpz = weight * gradient.z[owner] + other * gradient.z[neighbour];
-        let conv = density * (ubx * area_vector[0] + uby * area_vector[1] + ubz * area_vector[2]);
-        let pressure_term = g * (fields.pressure[neighbour] - fields.pressure[owner]);
-        let gradient_term =
-            density * d_face * (gpx * area_vector[0] + gpy * area_vector[1] + gpz * area_vector[2]);
+        let avg = |values: &[f64]| weight * values[data.owner] + other * values[data.neighbour];
+        let conv = density
+            * (avg(&fields.velocity[0]) * data.area_vector[0]
+                + avg(&fields.velocity[1]) * data.area_vector[1]
+                + avg(&fields.velocity[2]) * data.area_vector[2]);
+        let pressure_term = g * (fields.pressure[data.neighbour] - fields.pressure[data.owner]);
+        let gradient_term = density
+            * d_face
+            * (avg(&gradient.x) * data.area_vector[0]
+                + avg(&gradient.y) * data.area_vector[1]
+                + avg(&gradient.z) * data.area_vector[2]);
         internal_flux[face] = conv - pressure_term + gradient_term;
     }
     ReferenceRhie {
@@ -268,28 +220,18 @@ fn reference_rhie_chow(
         internal_flux,
     }
 }
-
 struct ReferencePressure {
     dense: Vec<Vec<f64>>,
     rhs: Vec<f64>,
     continuity: Vec<f64>,
 }
 
-fn reference_continuity(
+fn for_each_boundary_velocity(
     geometry: &ValidatedGeometry,
     boundaries: &BTreeMap<String, FlowPatchBoundary>,
-    density: f64,
-    internal_flux: &[f64],
-) -> Vec<f64> {
+    mut visit: impl FnMut([f64; 3], test_support::BoundaryFaceGeometry),
+) {
     let mesh = &geometry.topology.mesh;
-    let n_cells = geometry.topology.n_cells;
-    let mut continuity = vec![0.0; n_cells];
-    for (face, &flux) in internal_flux.iter().enumerate() {
-        let owner = mesh.owner[face] as usize;
-        let neighbour = mesh.neighbour[face] as usize;
-        continuity[owner] += flux;
-        continuity[neighbour] -= flux;
-    }
     for patch in &mesh.boundaries {
         let boundary = boundaries
             .get(&patch.name)
@@ -302,17 +244,36 @@ fn reference_continuity(
         let start = patch.start_face as usize;
         let end = start + patch.n_faces as usize;
         for face in start..end {
-            let owner = mesh.owner[face] as usize;
-            let area_vector = geometry.face_area_vectors[face];
-            continuity[owner] += density
-                * (velocity[0] * area_vector[0]
-                    + velocity[1] * area_vector[1]
-                    + velocity[2] * area_vector[2]);
+            visit(
+                velocity,
+                test_support::boundary_face_geometry(geometry, face),
+            );
         }
     }
+}
+
+fn reference_continuity(
+    geometry: &ValidatedGeometry,
+    boundaries: &BTreeMap<String, FlowPatchBoundary>,
+    density: f64,
+    internal_flux: &[f64],
+) -> Vec<f64> {
+    let n_cells = geometry.topology.n_cells;
+    let mut continuity = vec![0.0; n_cells];
+    for (face, &flux) in internal_flux.iter().enumerate() {
+        let data = test_support::internal_face_geometry(geometry, face);
+        continuity[data.owner] += flux;
+        continuity[data.neighbour] -= flux;
+    }
+    for_each_boundary_velocity(geometry, boundaries, |velocity, data| {
+        continuity[data.owner] += density * upwind_dot(velocity, data.area_vector);
+    });
     continuity
 }
 
+fn upwind_dot(velocity: [f64; 3], area: [f64; 3]) -> f64 {
+    velocity[0] * area[0] + velocity[1] * area[1] + velocity[2] * area[2]
+}
 fn reference_pressure_correction(
     geometry: &ValidatedGeometry,
     boundaries: &BTreeMap<String, FlowPatchBoundary>,
@@ -363,7 +324,6 @@ fn reference_momentum(
     gradient: &CellGradient,
     mass_flux: &[f64],
 ) -> ReferenceMomentum {
-    let mesh = &geometry.topology.mesh;
     let n_cells = geometry.topology.n_cells;
     let mut dense = vec![vec![0.0; n_cells]; n_cells];
     let mut rhs_x = vec![0.0; n_cells];
@@ -371,53 +331,23 @@ fn reference_momentum(
     let mut rhs_z = vec![0.0; n_cells];
 
     for (face, &flux) in mass_flux.iter().enumerate() {
-        let owner = mesh.owner[face] as usize;
-        let neighbour = mesh.neighbour[face] as usize;
-        let area = norm3(geometry.face_area_vectors[face]);
-        let distance = norm3(subtract3(
-            geometry.cell_centers[neighbour],
-            geometry.cell_centers[owner],
-        ));
-        let g = settings.viscosity * area / distance;
-        dense[owner][owner] += g;
-        dense[neighbour][neighbour] += g;
-        dense[owner][neighbour] -= g;
-        dense[neighbour][owner] -= g;
-
-        let (positive, negative) = if flux > 0.0 { (flux, 0.0) } else { (0.0, flux) };
-        dense[owner][owner] += positive;
-        dense[owner][neighbour] += negative;
-        dense[neighbour][owner] -= positive;
-        dense[neighbour][neighbour] -= negative;
+        let data = test_support::internal_face_geometry(geometry, face);
+        let g = settings.viscosity * data.area / data.distance;
+        scatter_diffusion(&mut dense, data.owner, data.neighbour, g);
+        let (positive, negative) = split_upwind(flux);
+        scatter_upwind(&mut dense, data.owner, data.neighbour, positive, negative);
     }
 
-    for patch in &mesh.boundaries {
-        let boundary = boundaries
-            .get(&patch.name)
-            .expect("validated boundary map covers every patch");
-        let vx = boundary.velocity[0].value;
-        let vy = boundary.velocity[1].value;
-        let vz = boundary.velocity[2].value;
-        let start = patch.start_face as usize;
-        let end = start + patch.n_faces as usize;
-        for face in start..end {
-            let owner = mesh.owner[face] as usize;
-            let area_vector = geometry.face_area_vectors[face];
-            let area = norm3(area_vector);
-            let distance = norm3(subtract3(
-                geometry.face_centers[face],
-                geometry.cell_centers[owner],
-            ));
-            let g = settings.viscosity * area / distance;
-            let flux = settings.density
-                * (vx * area_vector[0] + vy * area_vector[1] + vz * area_vector[2]);
-            let (positive, negative) = if flux > 0.0 { (flux, 0.0) } else { (0.0, flux) };
-            dense[owner][owner] += g + positive;
-            rhs_x[owner] += (g - negative) * vx;
-            rhs_y[owner] += (g - negative) * vy;
-            rhs_z[owner] += (g - negative) * vz;
-        }
-    }
+    for_each_boundary_velocity(geometry, boundaries, |velocity, data| {
+        let g = settings.viscosity * data.area / data.distance;
+        let (scaled_positive, scaled_negative) = upwind_flux(velocity, data.area_vector);
+        let positive = settings.density * scaled_positive;
+        let negative = settings.density * scaled_negative;
+        dense[data.owner][data.owner] += g + positive;
+        rhs_x[data.owner] += (g - negative) * velocity[0];
+        rhs_y[data.owner] += (g - negative) * velocity[1];
+        rhs_z[data.owner] += (g - negative) * velocity[2];
+    });
 
     let factor = (1.0 - settings.velocity_relaxation) / settings.velocity_relaxation;
     let mut diagonal = vec![0.0; n_cells];
@@ -438,7 +368,6 @@ fn reference_momentum(
         diagonal,
     }
 }
-
 fn check_matrix(
     actual: &linalg::BlockCsrMatrix,
     expected: &[Vec<f64>],
@@ -454,26 +383,71 @@ fn check_matrix(
     Ok(())
 }
 
+struct SimpleFixture {
+    geometry: ValidatedGeometry,
+    boundaries: BTreeMap<String, FlowPatchBoundary>,
+    settings: SimpleSettings,
+    problem: NsDiscreteProblem,
+}
+
+fn make_fixture(
+    cells: [u32; 3],
+    patch_velocities: &[[f64; 3]],
+    params: Params,
+    pressure_reference: PressureReference,
+) -> SimpleFixture {
+    let geometry = test_support::box_geometry(cells);
+    let boundaries = make_boundaries(patch_velocities);
+    let settings = make_settings(params, pressure_reference);
+    let problem = NsDiscreteProblem::build(&geometry, &boundaries, settings.clone())
+        .expect("valid SIMPLE problem");
+    SimpleFixture {
+        geometry,
+        boundaries,
+        settings,
+        problem,
+    }
+}
+
+fn fields_with_velocity(
+    geometry: &ValidatedGeometry,
+    velocity: [f64; 3],
+    pressure: Vec<f64>,
+) -> FlowFields {
+    let n = geometry.topology.n_cells;
+    FlowFields {
+        velocity: [
+            vec![velocity[0]; n],
+            vec![velocity[1]; n],
+            vec![velocity[2]; n],
+        ],
+        pressure,
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
     #[test]
     fn rhie_chow_flux_matches_reference_oracle(case in rhie_case()) {
         let (patch_velocities, cells, fields8, gradient8, d_raw, params) = case;
-        let geometry = test_support::box_geometry(cells);
-        let n_cells = geometry.topology.n_cells;
+        let fixture = make_fixture(
+            cells,
+            &patch_velocities,
+            params,
+            PressureReference { cell: 0, value: 0.0 },
+        );
+        let n_cells = fixture.geometry.topology.n_cells;
         let fields = fields_for(&fields8, n_cells);
         let gradient = gradient_for(&gradient8, n_cells);
         let d_momentum = d_raw[..n_cells].to_vec();
-        let boundaries = make_boundaries(&patch_velocities);
-        let settings = make_settings(params, PressureReference { cell: 0, value: 0.0 });
-        let problem = NsDiscreteProblem::build(&geometry, &boundaries, settings)
-            .expect("valid SIMPLE problem");
-        let actual = problem
+        let actual = fixture
+            .problem
             .compute_rhie_chow_flux(&fields, &gradient, &d_momentum)
             .expect("valid shapes");
-        let reference = reference_rhie_chow(&geometry, params.0, &fields, &gradient, &d_momentum);
-        let n_internal = geometry.topology.n_internal_faces;
+        let reference =
+            reference_rhie_chow(&fixture.geometry, params.0, &fields, &gradient, &d_momentum);
+        let n_internal = fixture.geometry.topology.n_internal_faces;
         prop_assert_eq!(actual.face_d.len(), n_internal);
         prop_assert_eq!(actual.face_g.len(), n_internal);
         prop_assert_eq!(actual.internal_flux.len(), n_internal);
@@ -500,31 +474,21 @@ proptest! {
         d_raw in small_vec8(),
         params in params(),
     ) {
-        let cells = [2u32, 2, 2];
-        let geometry = test_support::box_geometry(cells);
-        let n_cells = geometry.topology.n_cells;
-        let boundaries = make_boundaries(&[velocity; 6]);
-        let settings = make_settings(params, PressureReference { cell: 0, value: 0.0 });
-        let problem = NsDiscreteProblem::build(&geometry, &boundaries, settings)
-            .expect("valid SIMPLE problem");
-        let fields = FlowFields {
-            velocity: [
-                vec![velocity[0]; n_cells],
-                vec![velocity[1]; n_cells],
-                vec![velocity[2]; n_cells],
-            ],
-            pressure: geometry
-                .cell_centers
-                .iter()
-                .map(|center| {
-                    pressure_offset
-                        + linear_gradient[0] * center[0]
-                        + linear_gradient[1] * center[1]
-                        + linear_gradient[2] * center[2]
-                })
-                .collect(),
-        };
-        let gradient = problem
+        let fixture = make_fixture(
+            [2, 2, 2],
+            &[velocity; 6],
+            params,
+            PressureReference { cell: 0, value: 0.0 },
+        );
+        let n_cells = fixture.geometry.topology.n_cells;
+        let pressure = test_support::prop_support::linear_field_values(
+            &fixture.geometry,
+            linear_gradient,
+            pressure_offset,
+        );
+        let fields = fields_with_velocity(&fixture.geometry, velocity, pressure);
+        let gradient = fixture
+            .problem
             .compute_gradient(&fields.pressure)
             .expect("matching field length");
         for cell in 0..n_cells {
@@ -533,11 +497,12 @@ proptest! {
             close(gradient.z[cell], linear_gradient[2], 1e-9, "linear gradient z")?;
         }
         let d_momentum = d_raw[..n_cells].to_vec();
-        let actual = problem
+        let actual = fixture
+            .problem
             .compute_rhie_chow_flux(&fields, &gradient, &d_momentum)
             .expect("valid shapes");
-        for face in 0..geometry.topology.n_internal_faces {
-            let area_vector = geometry.face_area_vectors[face];
+        for face in 0..fixture.geometry.topology.n_internal_faces {
+            let area_vector = fixture.geometry.face_area_vectors[face];
             let expected = params.0
                 * (velocity[0] * area_vector[0]
                     + velocity[1] * area_vector[1]
@@ -549,29 +514,28 @@ proptest! {
     #[test]
     fn pressure_correction_matches_reference_and_pins_reference(case in pressure_case()) {
         let (patch_velocities, cells, face_g_raw, flux_raw, params, reference_raw) = case;
-        let geometry = test_support::box_geometry(cells);
-        let n_cells = geometry.topology.n_cells;
-        let n_internal = geometry.topology.n_internal_faces;
-        let reference_cell = reference_raw % n_cells;
-        let boundaries = make_boundaries(&patch_velocities);
-        let settings = make_settings(
+        let reference_cell = reference_raw % test_support::box_geometry(cells).topology.n_cells;
+        let fixture = make_fixture(
+            cells,
+            &patch_velocities,
             params,
             PressureReference {
                 cell: reference_cell,
                 value: 0.0,
             },
         );
-        let problem = NsDiscreteProblem::build(&geometry, &boundaries, settings.clone())
-            .expect("valid SIMPLE problem");
+        let n_cells = fixture.geometry.topology.n_cells;
+        let n_internal = fixture.geometry.topology.n_internal_faces;
         let face_g = face_g_raw[..n_internal].to_vec();
         let internal_flux = flux_raw[..n_internal].to_vec();
-        let actual = problem
+        let actual = fixture
+            .problem
             .assemble_pressure_correction(&face_g, &internal_flux)
             .expect("valid shapes");
         let reference = reference_pressure_correction(
-            &geometry,
-            &boundaries,
-            settings.density,
+            &fixture.geometry,
+            &fixture.boundaries,
+            fixture.settings.density,
             &face_g,
             &internal_flux,
             reference_cell,
@@ -615,25 +579,28 @@ proptest! {
     #[test]
     fn momentum_assembly_matches_reference_oracle(case in momentum_case()) {
         let (patch_velocities, cells, fields8, flux_raw, params) = case;
-        let geometry = test_support::box_geometry(cells);
-        let n_cells = geometry.topology.n_cells;
-        let n_internal = geometry.topology.n_internal_faces;
+        let fixture = make_fixture(
+            cells,
+            &patch_velocities,
+            params,
+            PressureReference { cell: 0, value: 0.0 },
+        );
+        let n_cells = fixture.geometry.topology.n_cells;
+        let n_internal = fixture.geometry.topology.n_internal_faces;
         let fields = fields_for(&fields8, n_cells);
         let mass_flux = flux_raw[..n_internal].to_vec();
-        let boundaries = make_boundaries(&patch_velocities);
-        let settings = make_settings(params, PressureReference { cell: 0, value: 0.0 });
-        let problem = NsDiscreteProblem::build(&geometry, &boundaries, settings.clone())
-            .expect("valid SIMPLE problem");
-        let gradient = problem
+        let gradient = fixture
+            .problem
             .compute_gradient(&fields.pressure)
             .expect("matching field length");
-        let actual = problem
+        let actual = fixture
+            .problem
             .assemble_momentum(&fields, &mass_flux)
             .expect("valid shapes");
         let reference = reference_momentum(
-            &geometry,
-            &boundaries,
-            &settings,
+            &fixture.geometry,
+            &fixture.boundaries,
+            &fixture.settings,
             &fields,
             &gradient,
             &mass_flux,
@@ -673,29 +640,24 @@ proptest! {
     #[test]
     fn simple_solve_preserves_uniform_flow_and_pressure_reference(case in uniform_case()) {
         let (cells, velocity, reference_value, initial_pressure, params, reference_raw) = case;
-        let geometry = test_support::box_geometry(cells);
-        let n_cells = geometry.topology.n_cells;
-        let reference_cell = reference_raw % n_cells;
-        let boundaries = make_boundaries(&[velocity; 6]);
-        let settings = make_settings(
+        let reference_cell = reference_raw % test_support::box_geometry(cells).topology.n_cells;
+        let fixture = make_fixture(
+            cells,
+            &[velocity; 6],
             params,
             PressureReference {
                 cell: reference_cell,
                 value: reference_value,
             },
         );
-        let problem = NsDiscreteProblem::build(&geometry, &boundaries, settings)
-            .expect("valid SIMPLE problem");
-        let initial = FlowFields {
-            velocity: [
-                vec![velocity[0]; n_cells],
-                vec![velocity[1]; n_cells],
-                vec![velocity[2]; n_cells],
-            ],
-            pressure: vec![initial_pressure; n_cells],
-        };
+        let n_cells = fixture.geometry.topology.n_cells;
+        let initial = fields_with_velocity(
+            &fixture.geometry,
+            velocity,
+            vec![initial_pressure; n_cells],
+        );
         let solution = SimpleSolve
-            .solve(&problem, &initial)
+            .solve(&fixture.problem, &initial)
             .expect("uniform flow solve must succeed");
         prop_assert!(solution.converged);
         prop_assert!(solution.iterations >= 1);

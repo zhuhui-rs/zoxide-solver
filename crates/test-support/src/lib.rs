@@ -1,5 +1,7 @@
 //! Shared fixtures and assertions for integration tests.
 
+pub mod prop_support;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,9 @@ use pde_model::{
 };
 use solver::binding::{resolve_problem, ResolvedProblem};
 use solver::case_config::{parse_case_config_str, CaseConfig, SolverConfig, SolverMethod};
-use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
+use solver::mesh::{
+    norm3, subtract3, MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry,
+};
 
 /// Negate an expression.
 pub fn neg_expr(operand: PdeExpr) -> PdeExpr {
@@ -400,6 +404,57 @@ pub fn validated_geometry(mesh: MeshData) -> ValidatedGeometry {
 /// Validated geometry for a unit box meshed with the given cell counts.
 pub fn box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
     validated_geometry(hex_box_mesh(cells))
+}
+
+/// Geometric data for one internal face.
+pub struct InternalFaceGeometry {
+    pub owner: usize,
+    pub neighbour: usize,
+    pub area_vector: [f64; 3],
+    pub area: f64,
+    pub distance: f64,
+}
+
+/// Compute reference geometric quantities for an internal face.
+pub fn internal_face_geometry(geometry: &ValidatedGeometry, face: usize) -> InternalFaceGeometry {
+    let mesh = &geometry.topology.mesh;
+    let owner = mesh.owner[face] as usize;
+    let neighbour = mesh.neighbour[face] as usize;
+    let area_vector = geometry.face_area_vectors[face];
+    let area = norm3(area_vector);
+    let delta = subtract3(
+        geometry.cell_centers[neighbour],
+        geometry.cell_centers[owner],
+    );
+    InternalFaceGeometry {
+        owner,
+        neighbour,
+        area_vector,
+        area,
+        distance: norm3(delta),
+    }
+}
+
+/// Geometric data for one boundary face.
+pub struct BoundaryFaceGeometry {
+    pub owner: usize,
+    pub area_vector: [f64; 3],
+    pub area: f64,
+    pub distance: f64,
+}
+
+/// Compute reference geometric quantities for a boundary face.
+pub fn boundary_face_geometry(geometry: &ValidatedGeometry, face: usize) -> BoundaryFaceGeometry {
+    let mesh = &geometry.topology.mesh;
+    let owner = mesh.owner[face] as usize;
+    let area_vector = geometry.face_area_vectors[face];
+    let delta = subtract3(geometry.face_centers[face], geometry.cell_centers[owner]);
+    BoundaryFaceGeometry {
+        owner,
+        area_vector,
+        area: norm3(area_vector),
+        distance: norm3(delta),
+    }
 }
 
 /// Resolve a model and case against an n x n x n unit cube.

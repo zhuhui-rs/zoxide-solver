@@ -12,3 +12,4 @@ kernel-macros = { path = "../kernel-macros" }
 
 [dev-dependencies]
 proptest = "1.12.0"
+test-support = { path = "../test-support" }

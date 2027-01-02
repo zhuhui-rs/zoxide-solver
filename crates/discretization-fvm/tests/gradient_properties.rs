@@ -3,6 +3,7 @@
 use discretization_fvm::{CellGradient, WlsGradientGeometry};
 use proptest::prelude::*;
 use solver::mesh::{dot3 as dot, ValidatedGeometry};
+use test_support::prop_support::{small_f64, vector3};
 
 type Matrix3 = [[f64; 3]; 3];
 
@@ -45,14 +46,6 @@ fn rotation_matrix() -> impl Strategy<Value = Matrix3> {
 fn translation() -> impl Strategy<Value = [f64; 3]> {
     (-16i64..=16, -16i64..=16, -16i64..=16)
         .prop_map(|(x, y, z)| [x as f64 / 4.0, y as f64 / 4.0, z as f64 / 4.0])
-}
-
-fn small_f64() -> impl Strategy<Value = f64> {
-    (-100i64..=100).prop_map(|value| value as f64 / 4.0)
-}
-
-fn vector3() -> impl Strategy<Value = [f64; 3]> {
-    (small_f64(), small_f64(), small_f64()).prop_map(|(x, y, z)| [x, y, z])
 }
 
 fn cells_2_to_3() -> impl Strategy<Value = [u32; 3]> {
