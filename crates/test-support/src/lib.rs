@@ -140,6 +140,67 @@ pub fn advection_model() -> PdeModel {
     )
 }
 
+/// Built-in Navier-Stokes fixture: velocity-tuple continuity + momentum equations.
+pub fn navier_stokes_model() -> PdeModel {
+    fn velocity_tuple() -> PdeExpr {
+        PdeExpr::FieldTuple(vec![FieldId::new(0), FieldId::new(1), FieldId::new(2)])
+    }
+    fn momentum_residual(field: u32, component: usize) -> PdeExpr {
+        let divergence = PdeExpr::Call(
+            OperatorId::Div,
+            vec![PdeExpr::FieldRef(FieldId::new(field)), velocity_tuple()],
+        );
+        let diffusion = laplacian_call(FieldId::new(field));
+        let pressure_gradient = PdeExpr::Call(
+            OperatorId::Grad,
+            vec![
+                PdeExpr::FieldRef(FieldId::new(3)),
+                PdeExpr::Index(component),
+            ],
+        );
+        let pressure_term = PdeExpr::Binary(
+            BinaryOp::Div,
+            Box::new(pressure_gradient),
+            Box::new(PdeExpr::ParamRef(ParamId::new(0))),
+        );
+        let convection_diffusion =
+            PdeExpr::Binary(BinaryOp::Sub, Box::new(divergence), Box::new(diffusion));
+        let lhs = PdeExpr::Binary(
+            BinaryOp::Add,
+            Box::new(convection_diffusion),
+            Box::new(pressure_term),
+        );
+        PdeExpr::Binary(BinaryOp::Sub, Box::new(lhs), Box::new(PdeExpr::Const(0.0)))
+    }
+    let continuity = PdeExpr::Binary(
+        BinaryOp::Sub,
+        Box::new(PdeExpr::Call(OperatorId::Div, vec![velocity_tuple()])),
+        Box::new(PdeExpr::Const(0.0)),
+    );
+    PdeModel::new(
+        "navier_stokes",
+        3,
+        vec![
+            scalar_field(0, "Ux"),
+            scalar_field(1, "Uy"),
+            scalar_field(2, "Uz"),
+            scalar_field(3, "P"),
+        ],
+        vec![VectorDecl {
+            id: VectorId::new(0),
+            name: "U".to_owned(),
+            components: vec![FieldId::new(0), FieldId::new(1), FieldId::new(2)],
+        }],
+        vec![scalar_param(0, "nu")],
+        vec![
+            Equation::new(continuity),
+            Equation::new(momentum_residual(0, 0)),
+            Equation::new(momentum_residual(1, 1)),
+            Equation::new(momentum_residual(2, 2)),
+        ],
+    )
+}
+
 /// Scalar FieldDecl fixture with the given id and name.
 pub fn scalar_field(id: u32, name: &str) -> FieldDecl {
     FieldDecl {

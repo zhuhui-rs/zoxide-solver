@@ -4,7 +4,7 @@ use crate::expr::Equation;
 use crate::ids::{FieldId, ParamId, VectorId};
 
 /// Current schema version for `PdeModel`.
-pub const PDE_MODEL_SCHEMA_VERSION: u32 = 2;
+pub const PDE_MODEL_SCHEMA_VERSION: u32 = 3;
 
 /// Kind of a declared field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

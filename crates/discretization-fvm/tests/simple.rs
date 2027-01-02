@@ -302,7 +302,7 @@ fn pressure_correction_matrix_is_symmetric_pinned_and_spd() {
         *value = if index % 2 == 0 { 1.0 } else { -0.5 };
     }
     let system = problem
-        .assemble_pressure_correction(&face_g, &flux)
+        .assemble_pressure_correction(&face_g, &[], &flux, &[])
         .expect("pressure correction system");
     assert_eq!(system.matrix.pattern().n_rows(), n);
     for row in 0..n {
@@ -414,14 +414,18 @@ fn public_operators_reject_shape_mismatches() {
     let err = problem
         .assemble_pressure_correction(
             &vec![1.0; problem.n_internal_faces - 1],
+            &[],
             &vec![0.0; problem.n_internal_faces],
+            &[],
         )
         .expect_err("face_g length mismatch");
     test_support::assert_error_contains!(err, "face_g length");
     let err = problem
         .assemble_pressure_correction(
             &vec![1.0; problem.n_internal_faces],
+            &[],
             &vec![0.0; problem.n_internal_faces - 1],
+            &[],
         )
         .expect_err("flux length mismatch");
     test_support::assert_error_contains!(err, "internal flux length");

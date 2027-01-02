@@ -1,5 +1,5 @@
 use pde_front::{parse_pde_str, parse_pde_tokens, PdeError};
-use pde_model::{BinaryOp, Equation, FieldId, OperatorId, ParamId, PdeExpr};
+use pde_model::{BinaryOp, Equation, FieldId, OperatorId, ParamId, PdeExpr, VectorId};
 use proc_macro2::TokenStream;
 
 mod common;
@@ -22,7 +22,7 @@ equation {
 fn parses_laplace3d_exact_model() {
     let model = parse_pde_str(LAPLACE).expect("valid laplace3d model");
     assert_eq!(model, test_support::laplace_model());
-    assert_eq!(model.schema_version, 2);
+    assert_eq!(model.schema_version, 3);
 }
 
 #[test]
@@ -155,7 +155,7 @@ const ADVECTION: &str = include_str!("fixtures/advection.pde");
 fn parses_vectors_block_and_div_expression() {
     let model = parse_pde_str(ADVECTION).expect("valid advection model");
     assert_eq!(model, test_support::advection_model());
-    assert_eq!(model.schema_version, 2);
+    assert_eq!(model.schema_version, 3);
 }
 
 #[test]
@@ -216,7 +216,8 @@ fn rejects_vector_with_wrong_component_count() {
 
 #[test]
 fn rejects_div_with_wrong_argument_kinds() {
-    expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T)"), "2");
+    expect_parse_error(&ADVECTION.replace("div(T, U)", "div()"), "1 or 2");
+    expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T)"), "vector");
     expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T, Ux)"), "vector");
     expect_parse_error(&ADVECTION.replace("div(T, U)", "div(T, V)"), "undeclared");
 }
@@ -226,4 +227,118 @@ fn rejects_trailing_tokens_inside_parentheses() {
     let input = model_text("U: Scalar,", "", "laplacian(U) = (0 1);");
     let err = parse_pde_str(&input).expect_err("trailing tokens inside parentheses must fail");
     test_support::assert_error_contains!(err, "trailing");
+}
+
+#[test]
+fn parses_field_tuple_divergence_and_grad_component() {
+    let input = r#"
+name = "ns_like";
+dimension = 3;
+fields {
+    Ux: Scalar,
+    Uy: Scalar,
+    Uz: Scalar,
+    P: Scalar,
+}
+vectors {
+    U = (Ux, Uy, Uz),
+}
+parameters {
+    nu: f64,
+}
+equation {
+    div((Ux, Uy, Uz)) = 0;
+    div(U) = 0;
+    div(Ux, (Ux, Uy, Uz)) = 0;
+    grad(P, 1) = 0;
+    (Ux, Uy, Uz) = 0;
+}
+"#;
+    let model = parse_pde_str(input).expect("valid NS vocabulary model");
+    assert_eq!(model.schema_version, 3);
+    let tuple = PdeExpr::FieldTuple(vec![FieldId::new(0), FieldId::new(1), FieldId::new(2)]);
+    let expected = vec![
+        Equation::new(test_support::binary_expr(
+            BinaryOp::Sub,
+            PdeExpr::Call(OperatorId::Div, vec![tuple.clone()]),
+            PdeExpr::Const(0.0),
+        )),
+        Equation::new(test_support::binary_expr(
+            BinaryOp::Sub,
+            PdeExpr::Call(OperatorId::Div, vec![PdeExpr::VectorRef(VectorId::new(0))]),
+            PdeExpr::Const(0.0),
+        )),
+        Equation::new(test_support::binary_expr(
+            BinaryOp::Sub,
+            PdeExpr::Call(
+                OperatorId::Div,
+                vec![PdeExpr::FieldRef(FieldId::new(0)), tuple.clone()],
+            ),
+            PdeExpr::Const(0.0),
+        )),
+        Equation::new(test_support::binary_expr(
+            BinaryOp::Sub,
+            PdeExpr::Call(
+                OperatorId::Grad,
+                vec![PdeExpr::FieldRef(FieldId::new(3)), PdeExpr::Index(1)],
+            ),
+            PdeExpr::Const(0.0),
+        )),
+        Equation::new(test_support::binary_expr(
+            BinaryOp::Sub,
+            tuple,
+            PdeExpr::Const(0.0),
+        )),
+    ];
+    assert_eq!(model.equations, expected);
+    let dump = model.dump();
+    assert!(dump.contains("div((Ux#0, Uy#1, Uz#2))"), "dump: {dump}");
+    assert!(dump.contains("div(U#0)"), "dump: {dump}");
+    assert!(dump.contains("grad(P#3, 1)"), "dump: {dump}");
+}
+
+#[test]
+fn rejects_invalid_field_tuple_and_grad_forms() {
+    let model_with = |equation: &str| {
+        format!(
+            r#"
+name = "modes";
+dimension = 3;
+fields {{
+    Ux: Scalar,
+    Uy: Scalar,
+    Uz: Scalar,
+    P: Scalar,
+}}
+parameters {{
+    nu: f64,
+}}
+equation {{
+    {equation}
+}}
+"#
+        )
+    };
+    let cases = [
+        ("div((Ux, Uy)) = 0;", "3"),
+        ("div((Ux, Uy, Uw)) = 0;", "undeclared"),
+        ("div() = 0;", "1 or 2"),
+        ("div(Ux) = 0;", "vector"),
+        ("div(Ux, Uy) = 0;", "vector"),
+        ("div(Ux, V) = 0;", "undeclared"),
+        ("div((Ux, Uy, Uz), U) = 0;", "field"),
+        ("grad(P) = 0;", "grad"),
+        ("grad(P, 0, 1) = 0;", "grad"),
+        ("grad((P, P, P), 0) = 0;", "field"),
+        ("grad(0, 0) = 0;", "field"),
+        ("div(Ux, 0) = 0;", "vector"),
+        ("grad(P, nu) = 0;", "integer"),
+        ("grad(P, 3) = 0;", "out of range"),
+        ("grad(P, 0.5) = 0;", "operator argument"),
+        ("grad(P, -1) = 0;", "negative"),
+        ("(Ux, Uy) = 0;", "3"),
+    ];
+    for (equation, needle) in cases {
+        expect_parse_error(&model_with(equation), needle);
+    }
 }

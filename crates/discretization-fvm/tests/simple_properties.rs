@@ -530,7 +530,7 @@ proptest! {
         let internal_flux = flux_raw[..n_internal].to_vec();
         let actual = fixture
             .problem
-            .assemble_pressure_correction(&face_g, &internal_flux)
+            .assemble_pressure_correction(&face_g, &[], &internal_flux, &[])
             .expect("valid shapes");
         let reference = reference_pressure_correction(
             &fixture.geometry,
@@ -715,7 +715,9 @@ proptest! {
             problem
                 .assemble_pressure_correction(
                     &vec![0.0; n_internal + 1],
+                    &[],
                     &vec![0.0; n_internal],
+                    &[],
                 )
                 .is_err()
         );
@@ -723,7 +725,9 @@ proptest! {
             problem
                 .assemble_pressure_correction(
                     &vec![0.0; n_internal],
+                    &[],
                     &vec![0.0; n_internal + 1],
+                    &[],
                 )
                 .is_err()
         );

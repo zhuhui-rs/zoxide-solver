@@ -256,3 +256,54 @@ fn correct_cell_velocity(d_momentum: &CellField<f64>, grad_p_x: &CellField<f64>,
         uz[c] -= d * grad_p_z[c];
     }
 }
+
+#[kernel]
+fn assemble_momentum_neumann_boundary(
+    owner: &FaceField<usize>,
+    mass_flux: &FaceField<f64>,
+    diag_slot: &CellField<usize>,
+    values: &mut Matrix<f64>,
+) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        values[diag_slot[o]] += mass_flux[f];
+    }
+}
+
+#[kernel]
+fn assemble_boundary_diagonal(
+    owner: &FaceField<usize>,
+    conductance: &FaceField<f64>,
+    diag_slot: &CellField<usize>,
+    values: &mut Matrix<f64>,
+) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        values[diag_slot[o]] += conductance[f];
+    }
+}
+
+#[rustfmt::skip]
+#[kernel]
+fn rhie_chow_pressure_boundary_flux(owner: &FaceField<usize>, area_x: &FaceField<f64>, area_y: &FaceField<f64>, area_z: &FaceField<f64>, g_pressure: &FaceField<f64>, d_momentum: &CellField<f64>, boundary_pressure: &FaceField<f64>, density: f64, pressure: &CellField<f64>, grad_p_x: &CellField<f64>, grad_p_y: &CellField<f64>, grad_p_z: &CellField<f64>, ux: &CellField<f64>, uy: &CellField<f64>, uz: &CellField<f64>, flux: &mut FaceField<f64>) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        let d: f64 = d_momentum[o];
+        flux[f] = density * (ux[o] * area_x[f] + uy[o] * area_y[f] + uz[o] * area_z[f]);
+        flux[f] -= g_pressure[f] * (boundary_pressure[f] - pressure[o]);
+        flux[f] += density * d * (grad_p_x[o] * area_x[f] + grad_p_y[o] * area_y[f] + grad_p_z[o] * area_z[f]);
+    }
+}
+
+#[kernel]
+fn correct_pressure_boundary_flux(
+    owner: &FaceField<usize>,
+    g_pressure: &FaceField<f64>,
+    pressure_correction: &CellField<f64>,
+    flux: &mut FaceField<f64>,
+) {
+    for f in boundary_faces() {
+        let o: usize = owner[f];
+        flux[f] += g_pressure[f] * pressure_correction[o];
+    }
+}
