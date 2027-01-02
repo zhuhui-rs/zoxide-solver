@@ -14,6 +14,6 @@ pub use gradient::{CellGradient, GradientError, WlsGradientGeometry};
 pub use simple::{
     FieldBoundary, FlowFields, FlowPatchBoundary, MomentumSystem, NsDiscreteProblem,
     NsDiscretization, PressureCorrectionSystem, PressureReference, RhieChowFlux, SimpleError,
-    SimpleSettings, SimpleSolution, SimpleSolve, SimpleState, SimpleView, SimpleViewParts,
-    SimpleWorkspace,
+    SimpleSettings, SimpleSolution, SimpleSolve, SimpleState, SimpleStrategy, SimpleView,
+    SimpleViewParts, SimpleWorkspace,
 };

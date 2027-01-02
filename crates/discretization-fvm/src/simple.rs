@@ -165,7 +165,7 @@ pub struct SimpleSolution {
 pub struct NsDiscreteProblem {
     pub n_cells: usize,
     pub n_internal_faces: usize,
-    pub settings: SimpleSettings,
+    settings: SimpleSettings,
     pressure_reference_cell: usize,
     pressure_reference_value: f64,
     wls: WlsGradientGeometry,
@@ -343,6 +343,11 @@ impl NsDiscreteProblem {
             boundary_velocity_z,
             boundary_mass_flux,
         })
+    }
+
+    /// Read-only SIMPLE settings captured at build time.
+    pub fn settings(&self) -> &SimpleSettings {
+        &self.settings
     }
 
     /// Compute the WLS cell gradient of a cell-centered field.
@@ -680,6 +685,16 @@ impl SimpleView for SimpleState<'_> {
     }
 }
 
+/// Solution-strategy contract for the segregated SIMPLE outer loop (S10).
+pub trait SimpleStrategy {
+    /// Solve the steady flow problem starting from `initial`.
+    fn solve(
+        &self,
+        problem: &NsDiscreteProblem,
+        initial: &FlowFields,
+    ) -> Result<SimpleSolution, SimpleError>;
+}
+
 /// SIMPLE outer-loop strategy.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SimpleSolve;
@@ -860,6 +875,16 @@ impl SimpleSolve {
             continuity_residual_history,
             converged,
         })
+    }
+}
+
+impl SimpleStrategy for SimpleSolve {
+    fn solve(
+        &self,
+        problem: &NsDiscreteProblem,
+        initial: &FlowFields,
+    ) -> Result<SimpleSolution, SimpleError> {
+        SimpleSolve::solve(self, problem, initial)
     }
 }
 
@@ -1074,12 +1099,105 @@ fn validate_patch_boundary(
 
 #[cfg(test)]
 mod tests {
-    use super::relative_residual;
+    use std::collections::BTreeMap;
+
+    use mesh_gen::{generate_hex_box, HexParams};
+    use solver::case_config::SolverMethod;
+    use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator};
+
+    use super::*;
+
+    fn test_geometry() -> ValidatedGeometry {
+        let mesh = generate_hex_box(&HexParams {
+            origin: [0.0; 3],
+            lengths: [1.0; 3],
+            cells: [4, 4, 1],
+        })
+        .expect("mesh generation");
+        let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
+        MeshGeometryBuilder::build(topology).expect("valid geometry")
+    }
+
+    fn test_boundaries() -> BTreeMap<String, FlowPatchBoundary> {
+        ["left", "right", "bottom", "top", "back", "front"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    FlowPatchBoundary::velocity_dirichlet([0.0; 3]),
+                )
+            })
+            .collect()
+    }
+
+    fn test_settings() -> SimpleSettings {
+        SimpleSettings {
+            density: 1.0,
+            viscosity: 0.1,
+            velocity_relaxation: 0.7,
+            pressure_relaxation: 0.3,
+            momentum_tolerance: 1e-4,
+            continuity_tolerance: 1e-6,
+            continuity_absolute_tolerance: 1e-10,
+            max_iterations: 200,
+            pressure_reference: Some(PressureReference {
+                cell: 0,
+                value: 0.0,
+            }),
+            momentum_solver: SolverConfig {
+                method: SolverMethod::Bicgstab,
+                tolerance: 1e-12,
+                max_iterations: 2000,
+            },
+            pressure_solver: SolverConfig {
+                method: SolverMethod::Pcg,
+                tolerance: 1e-12,
+                max_iterations: 2000,
+            },
+        }
+    }
 
     #[test]
     fn relative_residual_handles_zero_initial_residual() {
         assert_eq!(relative_residual(0.0, 0.0), 0.0);
         assert!(relative_residual(1.0, 0.0).is_infinite());
         assert_eq!(relative_residual(2.0, 4.0), 0.5);
+    }
+
+    #[test]
+    fn runtime_guards_report_solver_and_diagonal_errors() {
+        let geometry = test_geometry();
+        let mut boundaries = test_boundaries();
+        boundaries.insert(
+            "top".to_owned(),
+            FlowPatchBoundary::velocity_dirichlet([1.0, 0.0, 0.0]),
+        );
+        let initial = FlowFields::zeros(16);
+
+        let mut problem = NsDiscreteProblem::build(&geometry, &boundaries, test_settings())
+            .expect("valid problem");
+        problem.settings.momentum_solver.tolerance = 0.0;
+        let err = SimpleSolve
+            .solve(&problem, &initial)
+            .expect_err("invalid momentum solver config must fail");
+        assert!(err.message().contains("momentum component"));
+
+        let mut settings = test_settings();
+        settings.viscosity = 0.05;
+        let mut problem =
+            NsDiscreteProblem::build(&geometry, &boundaries, settings).expect("valid problem");
+        problem.settings.pressure_solver.tolerance = 0.0;
+        let err = SimpleSolve
+            .solve(&problem, &initial)
+            .expect_err("invalid pressure solver config must fail");
+        assert!(err.message().contains("pressure correction solve failed"));
+
+        let mut problem = NsDiscreteProblem::build(&geometry, &boundaries, test_settings())
+            .expect("valid problem");
+        problem.settings.velocity_relaxation = -1.0;
+        let err = SimpleSolve
+            .solve(&problem, &initial)
+            .expect_err("non-positive momentum diagonal must fail");
+        assert!(err.message().contains("momentum diagonal"));
     }
 }

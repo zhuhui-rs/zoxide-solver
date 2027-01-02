@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use discretization_fvm::{
     Discretization, FieldBoundary, FlowFields, FlowPatchBoundary, NsDiscreteProblem,
-    NsDiscretization, PressureReference, SimpleSettings, SimpleSolve, SimpleState, SimpleView,
-    SimpleViewParts, SimpleWorkspace,
+    NsDiscretization, PressureReference, SimpleError, SimpleSettings, SimpleSolution, SimpleSolve,
+    SimpleState, SimpleStrategy, SimpleView, SimpleViewParts, SimpleWorkspace,
 };
 use linalg::{solve_pcg, PcgOptions};
 use mesh_gen::{generate_hex_box, HexParams};
@@ -494,41 +494,36 @@ fn simple_reports_non_converged_linear_solvers() {
 }
 
 #[test]
-fn simple_maps_internal_linear_solver_and_diagonal_errors() {
+fn simple_solve_implements_the_simple_strategy_contract() {
+    fn run<S: SimpleStrategy>(
+        strategy: &S,
+        problem: &NsDiscreteProblem,
+        initial: &FlowFields,
+    ) -> Result<SimpleSolution, SimpleError> {
+        strategy.solve(problem, initial)
+    }
+
     let geometry = box_geometry([4, 4, 1]);
-    let mut boundaries = uniform_boundaries([0.0; 3]);
-    boundaries.insert(
-        "top".to_owned(),
-        FlowPatchBoundary::velocity_dirichlet([1.0, 0.0, 0.0]),
+    let boundaries = uniform_boundaries([1.0, 0.0, 0.0]);
+    let problem =
+        NsDiscreteProblem::build(&geometry, &boundaries, base_settings()).expect("valid problem");
+    assert_eq!(problem.settings().density, 1.0);
+    assert_eq!(
+        problem.settings().pressure_reference,
+        Some(PressureReference {
+            cell: 0,
+            value: 0.0,
+        })
     );
-    let initial = FlowFields::zeros(16);
-
-    // Mutated post-build settings drive the linear solver error mapping branches.
-    let mut problem =
-        NsDiscreteProblem::build(&geometry, &boundaries, base_settings()).expect("valid problem");
-    problem.settings.momentum_solver.tolerance = 0.0;
-    let err = SimpleSolve
-        .solve(&problem, &initial)
-        .expect_err("invalid momentum solver config must fail");
-    test_support::assert_error_contains!(err, "momentum component");
-
-    let mut settings = base_settings();
-    settings.viscosity = 0.05;
-    let mut problem =
-        NsDiscreteProblem::build(&geometry, &boundaries, settings).expect("valid problem");
-    problem.settings.pressure_solver.tolerance = 0.0;
-    let err = SimpleSolve
-        .solve(&problem, &initial)
-        .expect_err("invalid pressure solver config must fail");
-    test_support::assert_error_contains!(err, "pressure correction solve failed");
-
-    let mut problem =
-        NsDiscreteProblem::build(&geometry, &boundaries, base_settings()).expect("valid problem");
-    problem.settings.velocity_relaxation = -1.0;
-    let err = SimpleSolve
-        .solve(&problem, &initial)
-        .expect_err("non-positive momentum diagonal must fail");
-    test_support::assert_error_contains!(err, "momentum diagonal");
+    let mut initial = FlowFields::zeros(problem.n_cells);
+    for value in &mut initial.velocity[0] {
+        *value = 1.0;
+    }
+    let solution = run(&SimpleSolve, &problem, &initial).expect("strategy solve");
+    assert!(solution.converged);
+    assert!(solution.fields.velocity[0]
+        .iter()
+        .all(|value| (*value - 1.0).abs() < 1e-10));
 }
 
 fn nonuniform_box_geometry() -> ValidatedGeometry {
