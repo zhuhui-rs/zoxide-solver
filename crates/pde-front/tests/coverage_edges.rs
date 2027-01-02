@@ -66,3 +66,65 @@ fn expands_valid_models_and_emits_compile_errors_for_invalid_ones() {
     assert!(failed.contains("compile_error"));
     assert!(failed.contains("name"));
 }
+
+#[test]
+fn expands_field_tuple_grad_and_index_tokens() {
+    let source = r#"
+name = "ns_vocab";
+dimension = 3;
+fields { Ux: Scalar, Uy: Scalar, Uz: Scalar, P: Scalar }
+vectors { U = (Ux, Uy, Uz) }
+parameters { nu: f64 }
+equation {
+    div((Ux, Uy, Uz)) = 0;
+    div(Ux, U) = 0;
+    grad(P, 2) = 0;
+}
+"#;
+    let tokens: TokenStream = source.parse().expect("valid tokens");
+    let expanded = expand_pde(tokens).to_string();
+    assert!(
+        expanded.contains("OperatorId :: Div"),
+        "expanded: {expanded}"
+    );
+    assert!(
+        expanded.contains("OperatorId :: Grad"),
+        "expanded: {expanded}"
+    );
+    assert!(expanded.contains("FieldTuple"), "expanded: {expanded}");
+    assert!(expanded.contains("Index"), "expanded: {expanded}");
+    assert!(expanded.contains("VectorDecl"), "expanded: {expanded}");
+    assert!(expanded.contains("VectorRef"), "expanded: {expanded}");
+}
+
+#[test]
+fn rejects_duplicate_vectors_section_and_group() {
+    let duplicate_section = r#"
+name = "dup";
+dimension = 3;
+fields { Ux: Scalar, Uy: Scalar, Uz: Scalar }
+vectors { U = (Ux, Uy, Uz) }
+vectors { V = (Ux, Uy, Uz) }
+equation { div((Ux, Uy, Uz)) = 0; }
+"#;
+    let err = parse_pde_str(duplicate_section).expect_err("duplicate section rejected");
+    assert!(
+        err.message().contains("duplicate"),
+        "message: {}",
+        err.message()
+    );
+
+    let duplicate_group = r#"
+name = "dup";
+dimension = 3;
+fields { Ux: Scalar, Uy: Scalar, Uz: Scalar }
+vectors { U = (Ux, Uy, Uz), U = (Ux, Uy, Uz) }
+equation { div((Ux, Uy, Uz)) = 0; }
+"#;
+    let err = parse_pde_str(duplicate_group).expect_err("duplicate group rejected");
+    assert!(
+        err.message().contains("duplicate"),
+        "message: {}",
+        err.message()
+    );
+}

@@ -40,3 +40,33 @@ pub fn advection_diffusion() -> PdeModel {
         }
     }
 }
+
+/// Built-in 3D incompressible Navier-Stokes model (velocity-tuple form).
+///
+/// Continuity: `div((Ux, Uy, Uz)) = 0`.
+/// Momentum: `div(Ui, (Ux, Uy, Uz)) - laplacian(Ui) = -grad_i(P) / nu`,
+/// written as the equivalent residual form with all terms on the left.
+pub fn navier_stokes() -> PdeModel {
+    pde! {
+        name = "navier_stokes";
+        dimension = 3;
+        fields {
+            Ux: Scalar,
+            Uy: Scalar,
+            Uz: Scalar,
+            P: Scalar,
+        }
+        vectors {
+            U = (Ux, Uy, Uz),
+        }
+        parameters {
+            nu: f64,
+        }
+        equation {
+            div((Ux, Uy, Uz)) = 0;
+            div(Ux, (Ux, Uy, Uz)) - laplacian(Ux) + grad(P, 0) / nu = 0;
+            div(Uy, (Ux, Uy, Uz)) - laplacian(Uy) + grad(P, 1) / nu = 0;
+            div(Uz, (Ux, Uy, Uz)) - laplacian(Uz) + grad(P, 2) / nu = 0;
+        }
+    }
+}

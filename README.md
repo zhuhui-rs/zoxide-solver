@@ -29,11 +29,11 @@ The target layering is orthogonal along two axes — **discretization method**
 - **Layer 1 — PDE DSL / Equation IR**: `pde!` / `PdeModel` (schema version 2)
   describe only the continuous equation: `fields`, `vectors` (metadata
   grouping scalar components), `parameters`, equation residual
-  expressions, operators `Laplacian` and `Div`; no cells/faces/DOF and no
-  BC/IC. The same parser supports compile-time (`pde!`) and runtime
+  expressions, operators `Laplacian`, `Div` and `Grad`; no cells/faces/DOF
+  and no BC/IC. The same parser supports compile-time (`pde!`) and runtime
   (`parse_pde_str`) construction. `pde-dsl` is the first physics package
-  (one crate, multiple models: `laplace3d` and `advection_diffusion`);
-  `apps/*` are application instances.
+  (one crate, multiple models: `laplace3d`, `advection_diffusion` and
+  `navier_stokes`); `apps/*` are application instances.
 - **Layer 2 — Discretization**: common contract (`Discretization`) plus
   independent implementations. FVM lowers steady scalar diffusion and
   convection–diffusion models, assembles cell-centered two-point diffusion
@@ -67,7 +67,7 @@ crates never depend on `mesh-gen`; the dependency guard covers both apps.
   (and runtime `parse_pde_str`): `vectors{}` declarations, precedence
   expression parser, `ParamRef`, `div(field, vector)`.
 - `crates/pde-dsl`: leaf crate defining the current physics packages,
-  `laplace3d()` and `advection_diffusion()`.
+  `laplace3d()`, `advection_diffusion()` and `navier_stokes()`.
 - `crates/kernel-macros`: thin `#[kernel]` proc-macro wrapper.
 - `crates/kernel-front`: kernel DSL parser/validator, strategy family
   registry (`Interp`: `FirstOrderUpwind`, `Central`), per-strategy name-mangled

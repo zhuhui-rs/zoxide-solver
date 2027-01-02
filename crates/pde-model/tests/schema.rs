@@ -5,7 +5,7 @@ use pde_model::{
 
 #[test]
 fn schema_version_constant_is_one() {
-    assert_eq!(PDE_MODEL_SCHEMA_VERSION, 2);
+    assert_eq!(PDE_MODEL_SCHEMA_VERSION, 3);
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn constructors_accept_owned_and_borrowed_names() {
     let from_str = PdeModel::new("a", 3, vec![], vec![], vec![], vec![]);
     let from_string = PdeModel::new(String::from("a"), 3, vec![], vec![], vec![], vec![]);
     assert_eq!(from_str, from_string);
-    assert_eq!(from_str.schema_version, 2);
+    assert_eq!(from_str.schema_version, 3);
 }
 
 #[test]
@@ -87,6 +87,9 @@ fn all_pde_expr_variants_are_constructible_and_comparable() {
     let div = test_support::binary_expr(BinaryOp::Div, leaf.clone(), field.clone());
     let call = PdeExpr::Call(OperatorId::Laplacian, vec![field.clone()]);
     let call_empty = PdeExpr::Call(OperatorId::Laplacian, vec![]);
+    let tuple = PdeExpr::FieldTuple(vec![FieldId::new(0), FieldId::new(1)]);
+    let index = PdeExpr::Index(2);
+    let grad = PdeExpr::Call(OperatorId::Grad, vec![field.clone(), PdeExpr::Index(0)]);
 
     for expr in [
         &leaf,
@@ -99,6 +102,9 @@ fn all_pde_expr_variants_are_constructible_and_comparable() {
         &div,
         &call,
         &call_empty,
+        &tuple,
+        &index,
+        &grad,
     ] {
         assert_eq!(expr.clone(), *expr);
         assert!(!format!("{expr:?}").is_empty());
@@ -107,6 +113,7 @@ fn all_pde_expr_variants_are_constructible_and_comparable() {
     assert_ne!(add, sub);
     assert_ne!(unary, leaf);
     assert_eq!(OperatorId::Laplacian, OperatorId::Laplacian);
+    assert_eq!(OperatorId::Grad, OperatorId::Grad);
 }
 
 #[test]

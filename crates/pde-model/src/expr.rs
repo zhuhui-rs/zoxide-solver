@@ -21,9 +21,13 @@ pub enum BinaryOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorId {
     Laplacian,
-    /// Convective transport `div(field, vector)` of a scalar field by a
-    /// declared vector group.
+    /// Divergence: one argument is vector divergence `div(vector)`
+    /// (continuity); two arguments are convective transport
+    /// `div(field, vector)`.
     Div,
+    /// Component of the gradient: `grad(field, component)`, where the
+    /// component index is dimension-neutral and stored as [`PdeExpr::Index`].
+    Grad,
 }
 
 /// Residual expression tree of a PDE equation.
@@ -31,8 +35,13 @@ pub enum OperatorId {
 pub enum PdeExpr {
     Const(f64),
     FieldRef(FieldId),
+    /// Inline referenced tuple of declared scalar fields, e.g. `(Ux, Uy, Uz)`.
+    FieldTuple(Vec<FieldId>),
     ParamRef(ParamId),
     VectorRef(VectorId),
+    /// Dimension-neutral component/index argument for indexed operators such as
+    /// `grad(P, 0)`.
+    Index(usize),
     Unary(UnaryOp, Box<PdeExpr>),
     Binary(BinaryOp, Box<PdeExpr>, Box<PdeExpr>),
     Call(OperatorId, Vec<PdeExpr>),

@@ -719,10 +719,10 @@ proptest! {
         correct_mass_flux_internal_faces(
             0..m,
             &owners,
-            &neighbours,
             &g_pressure,
             &correction,
             &mut corrected,
+            &neighbours,
         );
         for (face, &(owner, neighbour)) in pairs.iter().enumerate() {
             let expected_corrected =
@@ -739,10 +739,10 @@ proptest! {
         correct_mass_flux_internal_faces(
             0..m,
             &owners,
-            &neighbours,
             &g_pressure,
             &negative_pressure,
             &mut cancelled,
+            &neighbours,
         );
         for face in 0..m {
             close(
