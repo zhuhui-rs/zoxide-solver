@@ -531,6 +531,153 @@ fn simple_maps_internal_linear_solver_and_diagonal_errors() {
     test_support::assert_error_contains!(err, "momentum diagonal");
 }
 
+fn nonuniform_box_geometry() -> ValidatedGeometry {
+    let mut mesh = generate_hex_box(&HexParams {
+        origin: [0.0; 3],
+        lengths: [3.0, 1.0, 1.0],
+        cells: [2, 2, 1],
+    })
+    .expect("mesh generation");
+    // Move the middle x-plane from x = 1.5 to x = 1.0 so cell widths are 1 and 2.
+    let nodes_per_plane = (2 + 1) * (1 + 1);
+    for (index, x) in mesh.nodes.x.iter_mut().enumerate() {
+        if index / nodes_per_plane == 1 {
+            *x = 1.0;
+        }
+    }
+    let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
+    MeshGeometryBuilder::build(topology).expect("valid geometry")
+}
+
+#[test]
+fn nonuniform_orthogonal_face_weights_use_geometric_interpolation() {
+    let geometry = nonuniform_box_geometry();
+    assert_eq!(geometry.cell_centers.len(), 4);
+    let boundaries = uniform_boundaries([0.0; 3]);
+    let problem =
+        NsDiscreteProblem::build(&geometry, &boundaries, base_settings()).expect("valid problem");
+    let mut fields = FlowFields::zeros(problem.n_cells);
+    for cell in 0..problem.n_cells {
+        fields.velocity[0][cell] = geometry.cell_centers[cell][0];
+    }
+    let gradient = problem
+        .compute_gradient(&fields.pressure)
+        .expect("pressure gradient");
+    let rhie = problem
+        .compute_rhie_chow_flux(&fields, &gradient, &[1.0, 1.0, 3.0, 3.0])
+        .expect("rhie-chow flux");
+    // Linear u(x) = x is exactly 1.0 at the face x = 1.0; density is 1.
+    let area_x = geometry.face_area_vectors[0][0];
+    assert!(
+        (rhie.internal_flux[0] - area_x).abs() < 1e-12,
+        "flux={} expected={}",
+        rhie.internal_flux[0],
+        area_x
+    );
+    // Owner weight is d_n / (d_o + d_n) = 1 / (0.5 + 1) = 2/3.
+    let expected_face_d = (2.0 / 3.0) * 1.0 + (1.0 / 3.0) * 3.0;
+    assert!(
+        (rhie.face_d[0] - expected_face_d).abs() < 1e-12,
+        "face_d={} expected={}",
+        rhie.face_d[0],
+        expected_face_d
+    );
+}
+
+#[test]
+fn pressure_reference_is_applied_as_uniform_offset_even_on_early_convergence() {
+    let geometry = box_geometry([4, 4, 1]);
+    let boundaries = uniform_boundaries([1.0, 0.0, 0.0]);
+    let settings = base_settings();
+    let problem =
+        NsDiscreteProblem::build(&geometry, &boundaries, settings).expect("valid problem");
+    let mut fields = FlowFields::zeros(problem.n_cells);
+    for value in &mut fields.velocity[0] {
+        *value = 1.0;
+    }
+    for value in &mut fields.pressure {
+        *value = 5.0;
+    }
+    let solution = SimpleSolve.solve(&problem, &fields).expect("solve");
+    assert!(solution.converged);
+    assert_eq!(solution.iterations, 1);
+    assert!(
+        solution.fields.pressure.iter().all(|p| p.abs() < 1e-12),
+        "pressure={:?}",
+        solution.fields.pressure
+    );
+
+    let mut settings = base_settings();
+    settings.pressure_reference = Some(PressureReference {
+        cell: 0,
+        value: 2.5,
+    });
+    let shifted_problem =
+        NsDiscreteProblem::build(&geometry, &boundaries, settings).expect("valid problem");
+    let shifted = SimpleSolve.solve(&shifted_problem, &fields).expect("solve");
+    assert!(shifted.converged);
+    assert!(
+        shifted
+            .fields
+            .pressure
+            .iter()
+            .all(|p| (*p - 2.5).abs() < 1e-12),
+        "pressure={:?}",
+        shifted.fields.pressure
+    );
+}
+
+#[test]
+fn pressure_reference_value_shifts_the_whole_field_uniformly() {
+    let geometry = box_geometry([4, 4, 1]);
+    let mut boundaries = uniform_boundaries([0.0; 3]);
+    boundaries.insert(
+        "top".to_owned(),
+        FlowPatchBoundary::velocity_dirichlet([1.0, 0.0, 0.0]),
+    );
+    let mut base = base_settings();
+    base.viscosity = 0.2;
+    base.max_iterations = 300;
+    let problem0 =
+        NsDiscreteProblem::build(&geometry, &boundaries, base.clone()).expect("valid problem");
+    let initial = FlowFields::zeros(problem0.n_cells);
+    let solution0 = SimpleSolve.solve(&problem0, &initial).expect("solve");
+    assert!(solution0.converged);
+    let mut settings = base;
+    settings.pressure_reference = Some(PressureReference {
+        cell: 0,
+        value: 1.0,
+    });
+    let problem1 =
+        NsDiscreteProblem::build(&geometry, &boundaries, settings).expect("valid problem");
+    let solution1 = SimpleSolve.solve(&problem1, &initial).expect("solve");
+    assert!(solution1.converged);
+    for (p1, p0) in solution1
+        .fields
+        .pressure
+        .iter()
+        .zip(&solution0.fields.pressure)
+    {
+        assert!((p1 - p0 - 1.0).abs() < 1e-10, "p1={p1} p0={p0}");
+    }
+}
+
+#[test]
+fn build_rejects_solver_methods_incompatible_with_operator_symmetry() {
+    let geometry = box_geometry([2, 2, 2]);
+    let boundaries = uniform_boundaries([0.0; 3]);
+    let mut settings = base_settings();
+    settings.momentum_solver.method = SolverMethod::Pcg;
+    let err = NsDiscreteProblem::build(&geometry, &boundaries, settings)
+        .expect_err("PCG momentum solver must be rejected");
+    test_support::assert_error_contains!(err, "bicgstab");
+    let mut settings = base_settings();
+    settings.pressure_solver.method = SolverMethod::Bicgstab;
+    let err = NsDiscreteProblem::build(&geometry, &boundaries, settings)
+        .expect_err("BiCGStab pressure solver must be rejected");
+    test_support::assert_error_contains!(err, "pcg");
+}
+
 struct TestFlowView<'a> {
     problem: &'a NsDiscreteProblem,
     fields: FlowFields,

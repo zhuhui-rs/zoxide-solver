@@ -14,7 +14,7 @@ use fvm_kernels::{
 };
 use linalg::{norm, BlockCsrMatrix, BlockCsrPattern};
 use solver::binding::ResolvedProblem;
-use solver::case_config::{BoundaryKind, SolverConfig};
+use solver::case_config::{BoundaryKind, SolverConfig, SolverMethod};
 use solver::mesh::{subtract3, ValidatedGeometry};
 use solver::steady::SteadyLinearSolve;
 
@@ -234,6 +234,7 @@ impl NsDiscreteProblem {
         let mut internal_area_y = Vec::with_capacity(n_internal);
         let mut internal_area_z = Vec::with_capacity(n_internal);
         let mut internal_distance = Vec::with_capacity(n_internal);
+        let mut internal_face_weight = Vec::with_capacity(n_internal);
         let mut internal_diffusion = Vec::with_capacity(n_internal);
         let mut owner_offdiag_slot = Vec::with_capacity(n_internal);
         let mut neighbour_offdiag_slot = Vec::with_capacity(n_internal);
@@ -254,6 +255,17 @@ impl NsDiscreteProblem {
             internal_area_y.push(area_vector[1]);
             internal_area_z.push(area_vector[2]);
             internal_distance.push(distance);
+            let face_center = geometry.face_centers[face];
+            let owner_to_face = vector_length(subtract3(face_center, geometry.cell_centers[owner]));
+            let face_to_neighbour =
+                vector_length(subtract3(geometry.cell_centers[neighbour], face_center));
+            let total = owner_to_face + face_to_neighbour;
+            let weight = if total > 0.0 {
+                face_to_neighbour / total
+            } else {
+                0.5
+            };
+            internal_face_weight.push(weight);
             internal_diffusion.push(settings.viscosity * area / distance);
             owner_offdiag_slot.push(
                 momentum_pattern
@@ -266,8 +278,6 @@ impl NsDiscreteProblem {
                     .expect("symmetric pattern contains neighbour-owner slot"),
             );
         }
-        let internal_face_weight = vec![0.5; n_internal];
-
         let mut boundary_owner = Vec::new();
         let mut boundary_diffusion = Vec::new();
         let mut boundary_velocity_x = Vec::new();
@@ -697,6 +707,11 @@ impl SimpleSolve {
             workspace,
         } = view.split();
         validate_fields(fields, problem.n_cells)?;
+        shift_pressure_reference(
+            &mut fields.pressure,
+            problem.pressure_reference_cell,
+            problem.pressure_reference_value,
+        );
         let n_cells = problem.n_cells;
         let n_internal = problem.n_internal_faces;
         let settings = &problem.settings;
@@ -810,7 +825,11 @@ impl SimpleSolve {
             for (pressure, &correction) in fields.pressure.iter_mut().zip(&p_correction) {
                 *pressure += settings.pressure_relaxation * correction;
             }
-            fields.pressure[problem.pressure_reference_cell] = problem.pressure_reference_value;
+            shift_pressure_reference(
+                &mut fields.pressure,
+                problem.pressure_reference_cell,
+                problem.pressure_reference_value,
+            );
 
             let grad_p_correction = problem.compute_gradient(&p_correction)?;
             let [ux, uy, uz] = &mut fields.velocity;
@@ -841,6 +860,15 @@ impl SimpleSolve {
             continuity_residual_history,
             converged,
         })
+    }
+}
+
+fn shift_pressure_reference(pressure: &mut [f64], reference_cell: usize, reference_value: f64) {
+    let delta = reference_value - pressure[reference_cell];
+    if delta != 0.0 {
+        for value in pressure.iter_mut() {
+            *value += delta;
+        }
     }
 }
 
@@ -951,6 +979,16 @@ fn validate_settings(
                 "invalid {name} max_iterations 0: must be greater than 0"
             )));
         }
+    }
+    if settings.momentum_solver.method != SolverMethod::Bicgstab {
+        return Err(SimpleError::new(
+            "invalid momentum_solver method: non-symmetric momentum matrix requires bicgstab",
+        ));
+    }
+    if settings.pressure_solver.method != SolverMethod::Pcg {
+        return Err(SimpleError::new(
+            "invalid pressure_solver method: SPD pressure correction matrix requires pcg",
+        ));
     }
     let Some(reference) = settings.pressure_reference else {
         return Err(SimpleError::new(
