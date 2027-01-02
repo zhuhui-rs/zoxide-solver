@@ -1,12 +1,15 @@
 //! Shared fixtures and assertions for integration tests.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use discretization_fvm::{DiscretizationError, FvmDiscretization};
+use discretization_fvm::{
+    DiscretizationError, FlowPatchBoundary, FvmDiscretization, PressureReference, SimpleSettings,
+};
 use linalg::{BlockCsrMatrix, BlockCsrPattern};
-use mesh_core::NodeCoords;
+use mesh_core::{MeshData, NodeCoords};
 use mesh_gen::{generate_hex_box, HexParams};
 use mesh_toml::write_mesh_toml_file;
 use pde_model::{
@@ -14,7 +17,7 @@ use pde_model::{
     PdeModel, ScalarType, UnaryOp, VectorDecl, VectorId,
 };
 use solver::binding::{resolve_problem, ResolvedProblem};
-use solver::case_config::{parse_case_config_str, CaseConfig};
+use solver::case_config::{parse_case_config_str, CaseConfig, SolverConfig, SolverMethod};
 use solver::mesh::{MeshGeometryBuilder, MeshTopologyValidator, ValidatedGeometry};
 
 /// Negate an expression.
@@ -383,16 +386,25 @@ pub fn cube_geometry(n: u32) -> ValidatedGeometry {
     MeshGeometryBuilder::build(topology).expect("valid geometry")
 }
 
-/// Validated geometry for a unit box meshed with the given cell counts.
-pub fn box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
+/// Unit-box mesh with the given cell counts.
+pub fn hex_box_mesh(cells: [u32; 3]) -> MeshData {
     let params = HexParams {
         origin: [0.0; 3],
         lengths: [1.0; 3],
         cells,
     };
-    let mesh = generate_hex_box(&params).expect("box mesh generation");
+    generate_hex_box(&params).expect("box mesh generation")
+}
+
+/// Validate topology and build geometry for a mesh.
+pub fn validated_geometry(mesh: MeshData) -> ValidatedGeometry {
     let topology = MeshTopologyValidator::validate(mesh).expect("valid topology");
     MeshGeometryBuilder::build(topology).expect("valid geometry")
+}
+
+/// Validated geometry for a unit box meshed with the given cell counts.
+pub fn box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
+    validated_geometry(hex_box_mesh(cells))
 }
 
 /// Resolve a model and case against an n x n x n unit cube.
@@ -491,6 +503,47 @@ pub fn assert_cli_usage_errors(bin: &str, case_path: &Path) {
     assert!(String::from_utf8_lossy(&extra.stderr)
         .to_lowercase()
         .contains("usage"));
+}
+
+/// Default settings for S10 SIMPLE tests.
+pub fn simple_settings() -> SimpleSettings {
+    SimpleSettings {
+        density: 1.0,
+        viscosity: 0.1,
+        velocity_relaxation: 0.7,
+        pressure_relaxation: 0.3,
+        momentum_tolerance: 1e-4,
+        continuity_tolerance: 1e-6,
+        continuity_absolute_tolerance: 1e-10,
+        max_iterations: 200,
+        pressure_reference: Some(PressureReference {
+            cell: 0,
+            value: 0.0,
+        }),
+        momentum_solver: SolverConfig {
+            method: SolverMethod::Bicgstab,
+            tolerance: 1e-12,
+            max_iterations: 2000,
+        },
+        pressure_solver: SolverConfig {
+            method: SolverMethod::Pcg,
+            tolerance: 1e-12,
+            max_iterations: 2000,
+        },
+    }
+}
+
+/// Uniform velocity Dirichlet boundaries for all six cube patches.
+pub fn uniform_flow_boundaries(velocity: [f64; 3]) -> BTreeMap<String, FlowPatchBoundary> {
+    ["left", "right", "bottom", "top", "back", "front"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_owned(),
+                FlowPatchBoundary::velocity_dirichlet(velocity),
+            )
+        })
+        .collect()
 }
 
 /// Assert that a message-carrying error's lowercase message contains the

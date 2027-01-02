@@ -285,7 +285,7 @@ fn build_geometry(topology: TopologyValidatedMesh) -> Result<ValidatedGeometry, 
         for &face in faces {
             sum = add(sum, face_centers[face]);
         }
-        cell_centers[cell] = scale(sum, 1.0 / faces.len() as f64);
+        cell_centers[cell] = scale3(sum, 1.0 / faces.len() as f64);
     }
 
     let mut cell_volumes = Vec::with_capacity(n_cells);
@@ -368,7 +368,7 @@ fn average_node_position(nodes: &NodeCoords, face_nodes: &[u32]) -> [f64; 3] {
     for &node in face_nodes {
         sum = add(sum, node_position(nodes, node));
     }
-    scale(sum, 1.0 / face_nodes.len() as f64)
+    scale3(sum, 1.0 / face_nodes.len() as f64)
 }
 
 fn polygon_area_vector(nodes: &NodeCoords, face_nodes: &[u32]) -> [f64; 3] {
@@ -379,7 +379,7 @@ fn polygon_area_vector(nodes: &NodeCoords, face_nodes: &[u32]) -> [f64; 3] {
         let b = subtract3(node_position(nodes, face_nodes[index + 1]), origin);
         area = add(area, cross3(a, b));
     }
-    scale(area, 0.5)
+    scale3(area, 0.5)
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -391,7 +391,8 @@ pub fn subtract3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn scale(a: [f64; 3], factor: f64) -> [f64; 3] {
+/// Scale a 3D vector by a factor.
+pub fn scale3(a: [f64; 3], factor: f64) -> [f64; 3] {
     [a[0] * factor, a[1] * factor, a[2] * factor]
 }
 
