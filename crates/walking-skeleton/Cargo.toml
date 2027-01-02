@@ -8,5 +8,7 @@ publish = false
 workspace = true
 
 [dependencies]
-backend = { path = "../backend" }
 linalg = { path = "../linalg" }
+
+[dev-dependencies]
+backend = { path = "../backend" }

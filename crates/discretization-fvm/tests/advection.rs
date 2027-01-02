@@ -2,24 +2,6 @@ use discretization_fvm::FvmDiscretization;
 use pde_model::{BinaryOp, FieldId, OperatorId, PdeExpr, PdeModel, VectorId};
 use solver::binding::{resolve_problem, ResolvedProblem};
 
-const UNIFORM_FLOW_BOUNDARIES: &str = r#"[boundaries.left]
-kind = "dirichlet"
-
-[boundaries.left.values]
-T = 1.0
-
-[boundaries.right]
-kind = "neumann"
-
-[boundaries.right.values]
-T = 0.0
-
-[boundaries.other]
-kind = "neumann"
-
-[boundaries.other.values]
-T = 0.0"#;
-
 fn laplacian_of(field: FieldId) -> PdeExpr {
     PdeExpr::Call(OperatorId::Laplacian, vec![PdeExpr::FieldRef(field)])
 }
@@ -187,7 +169,7 @@ fn normal_flow_through_neumann_boundary_preserves_uniform_solution() {
     use linalg::{solve_bicgstab, BicgstabOptions};
     let text = test_support::advection_case_text(
         Some([1.0, 0.0, 0.0]),
-        UNIFORM_FLOW_BOUNDARIES,
+        test_support::UNIFORM_FLOW_BOUNDARIES,
         "out.vtk",
     );
     let case = test_support::parse_case_config(&text);

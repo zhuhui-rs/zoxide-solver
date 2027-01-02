@@ -15,13 +15,7 @@ fn sheared_box_geometry(cells: [u32; 3]) -> ValidatedGeometry {
 }
 
 fn linear_field(geometry: &ValidatedGeometry, gradient: [f64; 3], offset: f64) -> Vec<f64> {
-    geometry
-        .cell_centers
-        .iter()
-        .map(|center| {
-            offset + gradient[0] * center[0] + gradient[1] * center[1] + gradient[2] * center[2]
-        })
-        .collect()
+    test_support::prop_support::linear_field_values(geometry, gradient, offset)
 }
 
 fn assert_gradient_matches(

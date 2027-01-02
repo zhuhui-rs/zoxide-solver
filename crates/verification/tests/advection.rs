@@ -8,7 +8,7 @@ use pde_dsl::advection_diffusion;
 use pde_model::PdeModel;
 use solver::binding::{resolve_problem, ResolvedProblem};
 use solver::case_config::CaseConfig;
-use solver::mesh::{norm3, subtract3, ValidatedGeometry};
+use solver::mesh::ValidatedGeometry;
 use solver::steady::{SteadyLinearSolve, SteadySolution};
 
 const PE: f64 = 10.0;
@@ -16,24 +16,6 @@ const PE: f64 = 10.0;
 fn analytic(x: f64) -> f64 {
     ((PE * x).exp() - 1.0) / (PE.exp() - 1.0)
 }
-
-const REVERSED_BOUNDARIES: &str = r#"[boundaries.right]
-kind = "dirichlet"
-
-[boundaries.right.values]
-T = 1.0
-
-[boundaries.left]
-kind = "neumann"
-
-[boundaries.left.values]
-T = 0.0
-
-[boundaries.other]
-kind = "neumann"
-
-[boundaries.other.values]
-T = 0.0"#;
 
 fn solve_case(case: CaseConfig, cells: [u32; 3]) -> (SteadySolution, ValidatedGeometry) {
     let resolved: ResolvedProblem = resolve_problem(
@@ -105,20 +87,14 @@ fn advection_acceptance_l2_order_conservation_determinism() {
         let start = patch.start_face as usize;
         let end = start + patch.n_faces as usize;
         for face in start..end {
-            let owner = mesh.owner[face] as usize;
-            let area_vector = geometry.face_area_vectors[face];
-            let phi = area_vector[0];
-            let t_cell = solution.values[owner];
+            let data = test_support::boundary_face_geometry(&geometry, face);
+            let phi = data.area_vector[0];
+            let t_cell = solution.values[data.owner];
             match dirichlet_value {
                 Some(boundary_value) => {
                     let t_face = if phi > 0.0 { t_cell } else { boundary_value };
                     let convective = phi * t_face;
-                    let area = norm3(area_vector);
-                    let distance = norm3(subtract3(
-                        geometry.face_centers[face],
-                        geometry.cell_centers[owner],
-                    ));
-                    let diffusive = 0.1 * area / distance * (t_cell - boundary_value);
+                    let diffusive = 0.1 * data.area / data.distance * (t_cell - boundary_value);
                     net_flux += convective + diffusive;
                 }
                 None => {
@@ -145,7 +121,11 @@ fn advection_acceptance_l2_order_conservation_determinism() {
 }
 
 fn solve_with_velocity(velocity: [f64; 3]) -> (SteadySolution, ValidatedGeometry) {
-    let text = test_support::advection_case_text(Some(velocity), REVERSED_BOUNDARIES, "out.vtk");
+    let text = test_support::advection_case_text(
+        Some(velocity),
+        test_support::REVERSED_BOUNDARIES,
+        "out.vtk",
+    );
     let case = test_support::parse_case_config(&text);
     solve_case(case, [4, 2, 2])
 }

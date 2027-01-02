@@ -162,6 +162,7 @@ version = "0.1.0"
 dependencies = [
  "kernel-macros",
  "proptest",
+ "test-support",
 ]
 
 [[package]]
@@ -510,6 +511,7 @@ dependencies = [
  "mesh-gen",
  "mesh-toml",
  "pde-model",
+ "proptest",
  "solver",
 ]
 

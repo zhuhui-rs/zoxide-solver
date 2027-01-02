@@ -1,7 +1,21 @@
-use pde_model::{FieldDecl, FieldId, FieldKind, PdeModel};
+use pde_model::{FieldId, PdeModel};
 use solver::binding::{resolve_problem, BindingError, RegionBinding, RegionMatch, ResolvedProblem};
 use solver::case_config::{BoundaryKind, CaseConfig};
 use solver::mesh::ValidatedGeometry;
+
+fn two_field_model() -> PdeModel {
+    PdeModel::new(
+        "two_fields",
+        3,
+        vec![
+            test_support::scalar_field(0, "U"),
+            test_support::scalar_field(1, "T"),
+        ],
+        vec![],
+        vec![],
+        vec![],
+    )
+}
 
 const SCALAR_SOLVER: &str =
     "[solver.scalar]\nmethod = \"pcg\"\ntolerance = 1e-12\nmax_iterations = 100\nrelaxation = 1.0";
@@ -147,25 +161,7 @@ fn binds_other_catch_all_when_no_named_regions_are_given() {
 
 #[test]
 fn resolves_field_ids_by_name() {
-    let model = PdeModel::new(
-        "two_fields",
-        3,
-        vec![
-            FieldDecl {
-                id: FieldId::new(0),
-                name: "U".to_owned(),
-                kind: FieldKind::Scalar,
-            },
-            FieldDecl {
-                id: FieldId::new(1),
-                name: "T".to_owned(),
-                kind: FieldKind::Scalar,
-            },
-        ],
-        vec![],
-        vec![],
-        vec![],
-    );
+    let model = two_field_model();
     let boundaries = format!(
         "{}{}",
         block("left", "dirichlet", "T", 2.5),
@@ -182,25 +178,7 @@ fn resolves_field_ids_by_name() {
 
 #[test]
 fn binds_multiple_field_values_on_one_region() {
-    let model = PdeModel::new(
-        "two_fields",
-        3,
-        vec![
-            FieldDecl {
-                id: FieldId::new(0),
-                name: "U".to_owned(),
-                kind: FieldKind::Scalar,
-            },
-            FieldDecl {
-                id: FieldId::new(1),
-                name: "T".to_owned(),
-                kind: FieldKind::Scalar,
-            },
-        ],
-        vec![],
-        vec![],
-        vec![],
-    );
+    let model = two_field_model();
     let boundaries = format!(
         "[boundaries.left]\nkind = \"dirichlet\"\n\n[boundaries.left.values]\nT = 2.0\nU = 1.0\n\n{}",
         block("other", "neumann", "U", 0.0)

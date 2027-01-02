@@ -199,6 +199,16 @@ kind = "neumann"
 [boundaries.other.values]
 T = 0.0"#;
 
+fn resolve_with_boundaries(model: PdeModel, boundaries: &str) -> ResolvedProblem {
+    let case = test_support::parse_case_config(&test_support::case_config_text(
+        "cube.toml",
+        boundaries,
+        test_support::DEFAULT_SOLVER_BLOCK,
+        "out.vtk",
+    ));
+    test_support::resolve_cube(model, case, 1)
+}
+
 #[test]
 fn rejects_boundary_bindings_for_a_different_field() {
     let model = PdeModel::new(
@@ -214,13 +224,7 @@ fn rejects_boundary_bindings_for_a_different_field() {
             0,
         )))],
     );
-    let case = test_support::parse_case_config(&test_support::case_config_text(
-        "cube.toml",
-        T_BOUNDARIES,
-        test_support::DEFAULT_SOLVER_BLOCK,
-        "out.vtk",
-    ));
-    let resolved = test_support::resolve_cube(model, case, 1);
+    let resolved = resolve_with_boundaries(model, T_BOUNDARIES);
     let err = test_support::expect_discretization_error(&resolved, "field");
     assert!(err.message().contains('T'), "message: {}", err.message());
 
@@ -360,13 +364,7 @@ kind = "wall"
 [boundaries.other.values]
 U = 0.0
 "#;
-    let case = test_support::parse_case_config(&test_support::case_config_text(
-        "cube.toml",
-        physical_boundaries,
-        test_support::DEFAULT_SOLVER_BLOCK,
-        "out.vtk",
-    ));
-    let resolved = test_support::resolve_cube(model, case, 1);
+    let resolved = resolve_with_boundaries(model, physical_boundaries);
     let err = test_support::expect_discretization_error(&resolved, "not supported");
     assert!(err.message().contains("wall"), "message: {}", err.message());
 }

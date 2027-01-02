@@ -10,11 +10,11 @@ workspace = true
 [dependencies]
 pde-model.workspace = true
 mesh-core.workspace = true
-pde-dsl = { path = "../pde-dsl" }
 solver = { path = "../solver" }
 discretization-fvm = { path = "../discretization-fvm" }
 linalg = { path = "../linalg" }
 
 [dev-dependencies]
+pde-dsl = { path = "../pde-dsl" }
 mesh-gen.workspace = true
 test-support = { path = "../test-support" }
